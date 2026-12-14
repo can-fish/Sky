@@ -1,0 +1,28 @@
+# 构建产物
+*.o
+*.d
+*.elf
+*.hex
+*.map
+*.exe
+
+# 主机测试产物
+Common/test/test_protocol
+Common/test/test_protocol.exe
+
+# ADS / Eclipse 工作区与工程输出
+.metadata/
+.settings/
+*.cproject.bak
+Car_TC377/Debug/
+Car_TC377/Release/
+Car_TC377/TriCore Debug*/
+Car_TC264/Debug/
+Car_TC264/Release/
+Car_TC264/TriCore Debug*/
+
+# 编辑器 / 系统
+.vscode/
+*.bak
+Thumbs.db
+desktop.ini
