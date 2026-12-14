@@ -1,0 +1,38 @@
+#ifndef CAR_CODE_COMMON_SKY_SHARED_H
+#define CAR_CODE_COMMON_SKY_SHARED_H
+
+#include "code/common/sky_contracts.h"
+#include "code/common/sky_snapshot.h"
+#include "code/common/sky_spsc.h"
+
+/*
+ * 三核共享区总装（架构 §4.6 缓冲区表，容量为联调初值）：
+ *
+ *   sky_vision_q   SPSC 8   CPU1 → CPU2  视觉观测，满丢新并计数
+ *   sky_ctrl_q     SPSC 4   CPU0 → CPU2  控制命令，满丢新并报链路异常
+ *   sky_fused      快照     CPU2 → CPU0  最新融合状态（每周期只读最新）
+ *   sky_drive      快照     CPU2 → CPU0  最新电调状态
+ *   日志环不在此处：见 code/services/sky_log.h（每核一条 SPSC 环）
+ *
+ * W3 带板复核 TODO（架构 §4 第 3 条）：
+ *   本结构当前落在普通 .bss；bring-up 时在 Lcf_Tasking_Tricore_Tc.lsl
+ *   划出非缓存共享段并整体迁入，屏障同步换为 TriCore 真实屏障。
+ *   硬件 EN 路径不经任何队列/快照（架构 §4.6 末行）。
+ */
+
+SKY_SPSC_DEFINE(sky_vision_q, sky_vision_obs_t, 8u)      /* 每路独立 8 条 */
+SKY_SPSC_DEFINE(sky_ctrl_q,   sky_actuator_cmd_t, 4u)    /* 每方向独立 4 条 */
+
+SKY_SNAPSHOT_DEFINE(sky_fused, sky_fused_state_t)       /* CPU2 → CPU0 */
+SKY_SNAPSHOT_DEFINE(sky_drive, sky_drive_status_t)       /* CPU2 链路 → CPU0 */
+
+typedef struct {
+    sky_vision_q_t vision_q;
+    sky_ctrl_q_t   ctrl_q;
+    sky_fused_t    fused;
+    sky_drive_t    drive;
+} sky_shared_t;
+
+extern sky_shared_t g_sky_shared;
+
+#endif /* CAR_CODE_COMMON_SKY_SHARED_H */
