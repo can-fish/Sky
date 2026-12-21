@@ -17,9 +17,16 @@ Common/test/test_protocol.exe
 Car_TC377/Debug/
 Car_TC377/Release/
 Car_TC377/TriCore Debug*/
+Car_TC377/TriCore Release*/
 Car_TC264/Debug/
 Car_TC264/Release/
 Car_TC264/TriCore Debug*/
+Car_TC264/TriCore Release*/
+Car_TC377/.ads/winIDEAWorkspaces/
+*.OneEye
+
+# 项目展示页（约定不进仓库）
+Sky-3D/
 
 # 编辑器 / 系统
 .vscode/

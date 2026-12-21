@@ -28,6 +28,16 @@
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
 
+#include "code/app/sky_bench_app.h"
+#include "code/app/sky_bench_run.h"
+
+/*
+ * 应用入口选择（user/ 只做初始化与调度）：
+ *   1 = 原始台架脚本，直接写执行器，不经安全检查（保底路径）
+ *   2 = 测试模式 → 安全检查 → 执行器（默认；模式见 sky_test_mode.h）
+ */
+#define SKY_APP_ENTRY 2
+
 IFX_ALIGN(4) IfxCpu_syncEvent g_cpuSyncEvent = 0;
 
 void core0_main(void)
@@ -43,9 +53,26 @@ void core0_main(void)
     /* Wait for CPU sync event */
     IfxCpu_emitEvent(&g_cpuSyncEvent);
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
-    
-    
-    while(1)
+
+#if SKY_APP_ENTRY == 1
+
+    /* 原始台架脚本（架空轮子专用）：静置 3 s → 油门缓升至 8% → 保持 → 缓降 → 归零 */
+    sky_bench_run_init();
+
+    while (1)
     {
+        sky_bench_run_poll();
     }
+
+#else
+
+    /* 测试模式（架空轮子专用）：每 10 ms 转速反馈 → 测试模式 → 安全检查 → 执行器 */
+    sky_bench_app_init();
+
+    while (1)
+    {
+        sky_bench_app_poll();
+    }
+
+#endif
 }
