@@ -126,6 +126,24 @@
 #define MOTOR_REVERSAL_5        (0x8AEA)    // C上桥A下桥开启，其他关闭
 #endif
 
+// 5 号表：驱动板 A/B/C 直连电机 A/B/C 时正转（台架实测排布）
+#if BLDC_MOTOR_TYPE == 5
+// 电机正转
+#define MOTOR_FOREWARD_0        (0x8EAA)    // C上桥B下桥开启，其他关闭
+#define MOTOR_FOREWARD_1        (0xAE8A)    // A上桥B下桥开启，其他关闭
+#define MOTOR_FOREWARD_2        (0xEA8A)    // A上桥C下桥开启，其他关闭
+#define MOTOR_FOREWARD_3        (0xE8AA)    // B上桥C下桥开启，其他关闭
+#define MOTOR_FOREWARD_4        (0xA8EA)    // B上桥A下桥开启，其他关闭
+#define MOTOR_FOREWARD_5        (0x8AEA)    // C上桥A下桥开启，其他关闭
+// 电机反转
+#define MOTOR_REVERSAL_0        (0xEA8A)    // A上桥C下桥开启，其他关闭
+#define MOTOR_REVERSAL_1        (0xE8AA)    // B上桥C下桥开启，其他关闭
+#define MOTOR_REVERSAL_2        (0xA8EA)    // B上桥A下桥开启，其他关闭
+#define MOTOR_REVERSAL_3        (0x8AEA)    // C上桥A下桥开启，其他关闭
+#define MOTOR_REVERSAL_4        (0x8EAA)    // C上桥B下桥开启，其他关闭
+#define MOTOR_REVERSAL_5        (0xAE8A)    // A上桥B下桥开启，其他关闭
+#endif
+
 #define MOTOR_BRAKE             (0xEEEA)    // 三相上桥全关 下桥全开 实现刹车
 #define MOTOR_CLOSE             (0xAAAA)    // 三相上下桥全关 关闭控制
 

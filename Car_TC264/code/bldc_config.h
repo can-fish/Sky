@@ -47,7 +47,8 @@
 // 2：L车 科宇无刷电机
 // 3：N车 飞轮无刷电机
 // 4：N车 行进无刷电机
-#define  BLDC_MOTOR_TYPE                (1)             // 默认驱动 R车 博思无刷电机
+// 5：本队无刷电机（A-A/B-B/C-C 直连即正转）
+#define  BLDC_MOTOR_TYPE                (5)             // 默认驱动本队无刷电机
 
 
 #define  BLDC_BRAKE_ENABLE              DRIVER_ENABLE   // 电机刹车功能 利用三相下桥全开来迫使电机刹车 0占空比 则为 刹车状态  DRIVER_ENABLE: 开启刹车功能  DRIVER_DISABLE: 不开启刹车功能
