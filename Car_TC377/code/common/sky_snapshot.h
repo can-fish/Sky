@@ -3,48 +3,46 @@
 
 #include "code/common/sky_sync.h"
 
-#include <stdint.h>
-
 /*
- * 序号锁存快照（架构 §4 第 2 条：CPU0 每周期只读 CPU2 最新一份，
- * 不等待任何跨核队列空位）。
+ * 单生产者、单消费者。不可由多个核或任务同时读同一个快照。
+ * 三个槽各有唯一所有者。发布者只写自己的槽，读者只取自己的槽，
+ * 双方原子交换中间槽。生产快于消费时允许跳帧，绝不覆写读者持有的槽。
  *
- * 语义：
- *   - 发布者整份覆写 data，release 屏障后 seq+1（u32 自然回绕）；
- *   - 读取者先记 seq，拷贝 data，再核对 seq；不一致 = 撕裂读，返回 0 重读；
- *   - seq == 0 表示从未发布，读取返回 0（发布者首次发布后 seq ≥ 1）。
- *
- * 用法：SKY_SNAPSHOT_DEFINE(名字, 类型) 生成 名字_t 与
- *       名字_publish / 名字_read 两个 static inline 函数。
+ * 零初始化即可。槽编号 1、2、3，初始依次归写者、读者、中间槽。
+ * 中间字低两位为槽号，位 2 表示有新数据。只有读者会清除新数据标志。
+ * read 首次发布前返回 0，此后可重复读同一份，时效由原始时间戳判断。
  */
+#define SKY_SNAPSHOT_NEW  4u
+#define SKY_SNAPSHOT_SLOT 3u
 
-#define SKY_SNAPSHOT_DEFINE(name, T)                                            \
-typedef struct {                                                                \
-    volatile uint32_t seq;   /* 发布序号；0 = 尚无数据 */                         \
-    T                 data;                                                    \
-} name##_t;                                                                     \
-                                                                                \
-static inline void name##_publish(name##_t *s, const T *v)                      \
-{                                                                               \
-    s->data = *v;                                                               \
-    sky_fence_release();                                                        \
-    s->seq = s->seq + 1u;                                                       \
-}                                                                               \
-                                                                                \
-/* 返回 1 = 取到一致快照；0 = 无数据或撕裂读，调用方用上一份缓存或重读 */          \
-static inline int name##_read(name##_t *s, T *out)                              \
-{                                                                               \
-    uint32_t s1 = s->seq;                                                       \
-    if (s1 == 0u) {                                                             \
-        return 0;                                                               \
-    }                                                                           \
-    sky_fence_acquire();                                                        \
-    *out = s->data;                                                             \
-    sky_fence_acquire();                                                        \
-    if (s->seq != s1) {                                                         \
-        return 0;                                                               \
-    }                                                                           \
-    return 1;                                                                   \
+#define SKY_SNAPSHOT_DEFINE(name, T)                                           \
+typedef struct {                                                               \
+    volatile uint32_t middle;                                                  \
+    uint32_t writer; /* 仅生产者访问 */                                        \
+    uint32_t reader; /* 仅消费者访问 */                                        \
+    T slots[3];                                                                \
+} name##_t;                                                                    \
+                                                                               \
+static inline void name##_publish(name##_t *s, const T *v)                     \
+{                                                                              \
+    uint32_t slot = s->writer ? s->writer : 1u;                                \
+    uint32_t old;                                                              \
+    s->slots[slot - 1u] = *v;                                                  \
+    old = sky_exchange(&s->middle, slot | SKY_SNAPSHOT_NEW);                   \
+    s->writer = old ? (old & SKY_SNAPSHOT_SLOT) : 3u;                          \
+}                                                                              \
+                                                                               \
+static inline int name##_read(name##_t *s, T *out)                             \
+{                                                                              \
+    if (sky_load_acquire(&s->middle) & SKY_SNAPSHOT_NEW) {                     \
+        uint32_t give = s->reader ? s->reader : 2u;                            \
+        s->reader = sky_exchange(&s->middle, give) & SKY_SNAPSHOT_SLOT;        \
+    }                                                                          \
+    if (!s->reader) {                                                          \
+        return 0;                                                              \
+    }                                                                          \
+    *out = s->slots[s->reader - 1u];                                           \
+    return 1;                                                                  \
 }
 
 #endif /* CAR_CODE_COMMON_SKY_SNAPSHOT_H */

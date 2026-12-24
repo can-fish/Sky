@@ -18,10 +18,10 @@ SKY_SPSC_DEFINE(sky_log_q, sky_log_event_t, 128u)   /* 每核 128×64B = 8 KiB *
 
 typedef struct {
     sky_log_q_t ring[SKY_CORE_COUNT];          /* 下标 = SKY_CORE_* */
-    uint32_t    dropped_total[SKY_CORE_COUNT]; /* 生产者满丢新累计（诊断读） */
+    volatile uint32_t dropped_total[SKY_CORE_COUNT]; /* 诊断读使用 sky_load_acquire */
     uint32_t    first_fault_code[SKY_CORE_COUNT];   /* 首故障锁存 */
     uint32_t    first_fault_t_us[SKY_CORE_COUNT];
-    uint8_t     first_fault_valid[SKY_CORE_COUNT];
+    volatile uint32_t first_fault_valid[SKY_CORE_COUNT];
 } sky_log_hub_t;
 
 extern sky_log_hub_t g_sky_log_hub;
@@ -37,6 +37,9 @@ int sky_log_text(uint8_t core, uint16_t code, uint32_t t_us, uint32_t arg,
 void sky_log_fault(uint8_t core, uint16_t code, uint32_t t_us, uint32_t arg);
 
 /* ---------- 消费侧（仅 CPU2 汇聚任务调用） ---------- */
+
+/* 每核一个上报任务。读锁存无需消费日志，复位前不可清除或覆盖。 */
+int sky_log_first_fault(uint8_t core, uint32_t *code, uint32_t *t_us);
 
 /* 返回 1 = 取到一条（写入 out）；0 = 该核环空。只出队、不解释。 */
 int sky_log_pop(uint8_t core, sky_log_event_t *out);

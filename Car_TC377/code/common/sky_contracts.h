@@ -36,7 +36,7 @@
 #define SKY_MOTION_STOP        0u   /* 目标地速 0 */
 #define SKY_MOTION_CRUISE      1u   /* 巡航跟踪 */
 #define SKY_MOTION_ELEMENT     2u   /* 元素策略（降速/姿态优先） */
-#define SKY_MOTION_BLIND       3u   /* 盲走：丢视觉后航向保持限速（降级表） */
+#define SKY_MOTION_DEGRADED    3u   /* 通路与停车余量可信时限速，否则停车 */
 
 #define SKY_DRIVE_DISABLED     0u   /* 输出禁止（唯一放行口默认态） */
 #define SKY_DRIVE_ENABLED      1u   /* safety/ 放行 */
@@ -60,17 +60,27 @@ typedef struct {
     int32_t  boundary_right_mm; /* 右边界距离，mm */
 } sky_vision_obs_t;
 
+/* 前向单点测距。无效或超龄表示未知。不得用于飞行高度或边界定位。 */
+typedef struct {
+    uint32_t seq;
+    uint32_t t_capture_us;
+    uint16_t distance_mm;       /* 沿传感器光轴，未扣安装偏置 */
+    uint8_t  valid;
+    uint8_t  quality;           /* 0..100 */
+} sky_front_range_t;
+
 /* ---------- 融合状态（CPU2 → CPU0 最新快照，200 Hz 传播） ---------- */
 typedef struct {
     uint32_t seq;               /* 发布序号，每次传播 +1 */
     uint32_t t_us;              /* 状态时刻 */
-    uint32_t t_vision_us;       /* 最近有效视觉观测时刻（盲走判据用） */
+    uint32_t t_vision_us;       /* 最近有效视觉观测时刻 */
     uint8_t  valid_mask;        /* SKY_VALID_* */
     uint8_t  reserved[3];       /* 固定 0 */
     int32_t  x_mm;              /* 场地系位置 x，mm */
     int32_t  y_mm;              /* 场地系位置 y，mm */
     int32_t  heading_mrad;      /* 航向，毫弧度 */
     int32_t  v_mm_s;            /* 地速模长，mm/s */
+    sky_front_range_t front;    /* 融合更新不得刷新原始时间戳 */
 } sky_fused_state_t;
 
 /* ---------- 运动参考（mission → control，50 Hz 决策节拍） ---------- */
@@ -97,6 +107,9 @@ typedef struct {
 
 /* ---------- 电调状态（CPU2 链路解析 → 快照，字段对齐协议 STATUS） ---------- */
 typedef struct {
+    uint16_t seq;               /* STATUS 帧自身的序号，与 ack_seq 独立 */
+    uint16_t reserved;
+    uint32_t session_id;
     uint32_t t_rx_us;           /* 本机接收打点（年龄判据） */
     uint16_t ack_seq;           /* 电调确认的控制序号 */
     uint8_t  state;             /* 0=DISABLED 1=READY 2=ARMED 3=FAULT（同协议） */

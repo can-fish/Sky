@@ -729,6 +729,12 @@ derivative tc37
                 }
             }
 
+            /* Shared state and logs use only the non-cached CPU0 DLMU alias. */
+            group SKY_SHARED_NC (ordered, contiguous, align=8, attributes=rw, run_addr=mem:cpu0_dlmu/not_cached)
+            {
+                select "(.bss.sky_shared_nc|.bss.sky_shared_nc.*)";
+            }
+
             /*LMU Data sections*/
             group
             {

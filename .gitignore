@@ -9,6 +9,7 @@
 # 主机测试产物
 Common/test/test_protocol
 Common/test/test_protocol.exe
+tools/test/test_shared
 
 # ADS / Eclipse 工作区与工程输出
 .metadata/
