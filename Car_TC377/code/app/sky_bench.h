@@ -1,0 +1,61 @@
+#ifndef SKY_BENCH_H
+#define SKY_BENCH_H
+
+#include "code/actuator/sky_bldc.h"
+#include "code/actuator/sky_bldc_feedback.h"
+#include "code/actuator/sky_servo.h"
+#include "code/actuator/sky_steer_angle.h"
+#include "code/control/sky_speed.h"
+#include "code/control/sky_heading_ctrl.h"
+#include "code/estimator/sky_imu.h"
+#include "code/estimator/sky_attitude.h"
+#include "code/estimator/sky_gps.h"
+#include "code/estimator/sky_heading.h"
+#include "code/mission/sky_waypoint.h"
+#include "code/services/sky_debug.h"
+
+typedef struct {
+    uint8_t armed;
+    uint8_t candidate;
+    uint8_t samples;
+    int16_t request_pm;
+} sky_steer_keys_t;
+
+/* CPU0 独占。仅用于 S2 台架，正式发车信号与赛程逻辑尚未接入。 */
+typedef struct {
+    sky_app_state_t app;
+    sky_gate_t gate;
+    sky_bldc_t motor;
+    sky_bldc_feedback_t feedback;
+    sky_speed_t speed;
+    sky_servo_t servo;
+    sky_steer_angle_t angle;
+    sky_imu_t imu;
+    sky_attitude_t attitude;
+    sky_gps_t gps;
+    sky_heading_t heading;
+    sky_heading_ctrl_t heading_ctrl;
+    sky_waypoint_t waypoint;
+    uint16_t saved_target_cdeg;     /* 导航退出时恢复独立航向控制的配置 */
+    uint8_t saved_ctrl_mode;
+    uint8_t saved_ctrl_enabled;
+    uint8_t nav_active;
+    uint8_t nav_switch_stop;
+    sky_steer_keys_t steer_keys;
+    sky_debug_t debug;
+    uint32_t sample_base_us;
+    uint32_t control_base_us;
+    uint32_t missed_samples;
+    uint32_t control_cycles;
+    uint8_t keys;  /* 本次采样的 S2..S5，供消抖和诊断共用 */
+    uint8_t stable_samples;
+    uint8_t key_armed;
+    uint8_t press_pending;
+    uint8_t cal_armed;
+    uint8_t cal_samples;
+} sky_bench_t;
+
+void sky_bench_init(sky_bench_t *bench);
+void sky_bench_poll(sky_bench_t *bench, uint32_t now_us);
+
+#endif

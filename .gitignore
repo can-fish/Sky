@@ -10,6 +10,14 @@
 Common/test/test_protocol
 Common/test/test_protocol.exe
 tools/test/test_shared
+tools/test/test_bench
+tools/test/test_speed_pi
+tools/test/test_attitude
+tools/test/test_gps
+tools/test/test_heading
+tools/test/test_heading_ctrl
+tools/test/test_geo
+tools/test/test_waypoint
 
 # ADS / Eclipse 工作区与工程输出
 .metadata/

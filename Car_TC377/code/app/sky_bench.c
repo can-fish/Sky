@@ -1,0 +1,317 @@
+#include "code/app/sky_bench.h"
+#include "code/bsp/sky_key.h"
+#include "code/services/sky_log.h"
+#include "code/services/sky_periodic.h"
+#include "code/services/sky_time.h"
+
+#define SAMPLE_US          1000u
+#define DEBOUNCE_SAMPLES     20u
+#define BENCH_FAULT_BASE  0x0100u
+
+static void report(sky_bench_t *bench, uint32_t now_us)
+{
+    sky_debug_poll(&bench->debug, now_us, bench->app, &bench->gate, &bench->motor,
+                   &bench->feedback, &bench->servo, &bench->speed, &bench->angle,
+                   &bench->imu, &bench->attitude, &bench->gps, &bench->heading,
+                   &bench->heading_ctrl, &bench->waypoint, bench->keys, bench->missed_samples);
+}
+
+static void enter_fault(sky_bench_t *bench, uint32_t now_us)
+{
+    bench->app = sky_app_step(bench->app, (sky_app_events_t){ .fault = 1u });
+    bench->press_pending = 0u;
+    bench->key_armed = 0u;
+    bench->stable_samples = 0u;
+    bench->steer_keys = (sky_steer_keys_t){0};
+    sky_speed_reset(&bench->speed);
+    sky_heading_ctrl_reset(&bench->heading_ctrl);
+    sky_log_fault(SKY_CORE_CPU0, (uint16_t)(BENCH_FAULT_BASE + bench->gate.fault),
+                  now_us, (uint32_t)bench->gate.fault);
+}
+
+/* 导航临时使用 FIXED 模式。退出时不把最后一个航点方位留给独立航向控制。 */
+static void sync_navigation(sky_bench_t *bench)
+{
+    sky_heading_ctrl_t *c = &bench->heading_ctrl;
+    uint8_t active = bench->waypoint.enabled != 0u;
+    if (bench->nav_active == active) { return; }
+    if (bench->app == SKY_APP_RUN) { bench->nav_switch_stop = 1u; }
+    if (active)
+    {
+        bench->saved_ctrl_enabled = c->enabled;
+        bench->saved_ctrl_mode = c->mode;
+        bench->saved_target_cdeg = c->target_cdeg;
+        c->enabled = 1u;
+        c->mode = SKY_HCTRL_HOLD_CURRENT;
+    }
+    else
+    {
+        c->enabled = bench->saved_ctrl_enabled;
+        c->mode = bench->saved_ctrl_mode;
+        c->target_cdeg = bench->saved_target_cdeg;
+    }
+    sky_heading_ctrl_reset(c);
+    bench->nav_active = active;
+}
+
+void sky_bench_init(sky_bench_t *bench)
+{
+    *bench = (sky_bench_t){ .app = SKY_APP_BOOT };
+    bench->app = sky_app_step(bench->app, (sky_app_events_t){0});
+    sky_key_init();
+    sky_speed_init(&bench->speed);
+    sky_heading_ctrl_init(&bench->heading_ctrl);
+    sky_bldc_init(&bench->motor);
+    if (bench->motor.state != SKY_BLDC_DISABLED)
+    {
+        sky_bldc_feedback_init(&bench->feedback);
+        sky_servo_init(&bench->servo);
+    }
+#if SKY_Z129_MODE != SKY_Z129_OFF
+    sky_steer_angle_init(&bench->angle);
+#endif
+    sky_debug_init(&bench->debug);
+    sky_imu_init(&bench->imu, sky_time_us());
+    sky_gps_init(&bench->gps, sky_time_us());
+    uint32_t now_us = sky_time_us();
+    sky_waypoint_init(&bench->waypoint, now_us);
+    sync_navigation(bench);
+    bench->sample_base_us = now_us;
+    bench->control_base_us = now_us;
+    bench->gate.cmd.t_publish_us = now_us;
+    bench->gate.cmd.steer_us = SKY_SERVO_CENTER_US;
+    sky_gate_check(&bench->gate, now_us, sky_time_ready(),
+                   bench->motor.state != SKY_BLDC_DISABLED, bench->servo.ready, 0u);
+    sky_gate_check_speed(&bench->gate, now_us, &bench->speed, &bench->feedback);
+    if (bench->gate.fault != SKY_FAULT_NONE)
+    {
+        enter_fault(bench, now_us);
+    }
+    report(bench, now_us);
+}
+
+/* 上电及每次有效按下后，先连续采到 20 次松开才允许下一次按下。 */
+static uint8_t sample_button(uint8_t pressed, uint8_t *armed, uint8_t *samples)
+{
+    if (pressed != *armed)
+    {
+        *samples = 0u;
+        return 0u;
+    }
+    if (++(*samples) >= DEBOUNCE_SAMPLES)
+    {
+        *samples = 0u;
+        *armed = !pressed;
+        return pressed;
+    }
+    return 0u;
+}
+
+/* 按住单键转向，松手即撤销请求。上电、双键冲突或停车后须先稳定松开。 */
+static void sample_steering(sky_steer_keys_t *keys, uint8_t pressed)
+{
+    if (pressed == (SKY_KEY_LEFT | SKY_KEY_RIGHT) || (!keys->armed && pressed))
+    {
+        *keys = (sky_steer_keys_t){0};
+        return;
+    }
+    if (pressed != keys->candidate)
+    {
+        keys->candidate = pressed;
+        keys->samples = 0u;
+        keys->request_pm = 0;
+    }
+    if (keys->samples < DEBOUNCE_SAMPLES && ++keys->samples == DEBOUNCE_SAMPLES)
+    {
+        if (!pressed)
+        {
+            keys->armed = 1u;
+        }
+        else
+        {
+            keys->request_pm = pressed == SKY_KEY_LEFT ? -SKY_STEER_FULL : SKY_STEER_FULL;
+        }
+    }
+}
+
+static uint8_t control_step(sky_bench_t *bench, uint32_t now_us)
+{
+    sky_gate_t *gate = &bench->gate;
+    sky_app_events_t events = {0};
+    uint8_t press = bench->press_pending;
+    bench->press_pending = 0u;
+    ++bench->control_cycles;
+
+    events.ready = sky_time_ready() && bench->motor.state != SKY_BLDC_DISABLED && bench->servo.ready;
+    sky_waypoint_t *wp = &bench->waypoint;
+    if (press && bench->app == SKY_APP_STANDBY && !wp->ready &&
+        (wp->state == SKY_WP_ARRIVED || wp->state == SKY_WP_INVALID))
+    {
+        /* 待机时按 S2 确认到达或导航失效，本次按下只重新授权，不发车。 */
+        sky_waypoint_reset(wp);
+        press = 0u;
+    }
+    /* 导航停车请求与 S2 停车同级，都经应用状态机和安全仲裁执行。 */
+    events.stop = bench->app == SKY_APP_RUN &&
+                  (press || !bench->speed.target_rpm || wp->stop_request || bench->nav_switch_stop);
+    bench->nav_switch_stop = 0u;
+    events.start = press && bench->app == SKY_APP_STANDBY && bench->motor.state == SKY_BLDC_IDLE &&
+                   bench->speed.target_rpm != 0u && wp->ready;
+    if (events.start)
+    {
+        sky_gate_check_speed(gate, now_us, &bench->speed, &bench->feedback);
+    }
+    if (events.stop)
+    {
+        bench->steer_keys = (sky_steer_keys_t){0};
+    }
+    if (press && bench->app == SKY_APP_FAULT)
+    {
+        events.reset = sky_gate_acknowledge(gate, events.ready && bench->servo.pulse_us == SKY_SERVO_CENTER_US,
+                                            bench->motor.duty_pm);
+    }
+    else if (press && bench->app == SKY_APP_FINISHED)
+    {
+        events.reset = bench->motor.state == SKY_BLDC_IDLE;
+    }
+    events.fault = gate->fault != SKY_FAULT_NONE;
+    bench->app = sky_app_step(bench->app, events);
+    if (bench->app == SKY_APP_RUN)
+    {
+        sky_speed_step(&bench->speed, now_us, bench->feedback.valid, bench->feedback.rpm,
+                       bench->motor.duty_pm);
+    }
+    else if (bench->speed.mode != SKY_SPEED_OFF)
+    {
+        sky_speed_reset(&bench->speed);
+    }
+    return events.stop;
+}
+
+void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
+{
+    if (bench->gate.fault == SKY_FAULT_CLOCK)
+    {
+        /* 不能依赖失效时基来排空上电诊断。 */
+        report(bench, now_us);
+        return;
+    }
+    /* 两个 1 ms 节拍之间也推进 SPI，每次至多收发一个字节，不等外设。 */
+    sky_imu660ra_poll(&bench->imu.device, now_us);
+    uint32_t periods = sky_periodic_take(&bench->sample_base_us, now_us, SAMPLE_US);
+    if (periods == 0u)
+    {
+        /* 节拍之间也检查 GPS。115200 8N1 每 0.5 ms 最多到达约 6 字节。 */
+        sky_gps_poll(&bench->gps, now_us);
+        return;
+    }
+
+    if (periods > 1u)
+    {
+        bench->missed_samples += periods - 1u;
+        bench->stable_samples = 0u;
+        bench->cal_samples = 0u;
+    }
+    sky_fault_t previous = bench->gate.fault;
+    sky_gate_check(&bench->gate, now_us, sky_time_ready(), bench->motor.state != SKY_BLDC_DISABLED,
+                   bench->servo.ready, bench->motor.state == SKY_BLDC_STOPPING);
+    /* 先更新测量，再判断闭环是否仍有授权。待机、滑行和故障期间继续上报。 */
+    sky_bldc_feedback_poll(&bench->feedback, now_us, periods);
+    if (bench->app == SKY_APP_RUN)
+    {
+        sky_gate_check_speed(&bench->gate, now_us, &bench->speed, &bench->feedback);
+    }
+    if (!sky_fresh_ms(now_us, bench->gate.cmd.t_publish_us, SKY_AGE_CONTROL_MS))
+    {
+        /* 待机或故障期间长时间停更，也不能重放旧的启动/确认事件。 */
+        bench->press_pending = 0u;
+    }
+    bench->keys = sky_key_read();
+    uint8_t s2 = (bench->keys & SKY_KEY_DRIVE) != 0u;
+    uint8_t steering = bench->keys & (SKY_KEY_LEFT | SKY_KEY_RIGHT);
+    bench->press_pending |= sample_button(s2, &bench->key_armed, &bench->stable_samples);
+    if (periods > 1u || bench->gate.fault != SKY_FAULT_NONE || bench->app == SKY_APP_FINISHED)
+    {
+        bench->steer_keys = (sky_steer_keys_t){0};
+    }
+    else
+    {
+        sample_steering(&bench->steer_keys, steering);
+    }
+
+    uint8_t calibrate = sample_button((bench->keys & SKY_KEY_CALIBRATE) != 0u,
+                                      &bench->cal_armed, &bench->cal_samples);
+    uint8_t allowed = periods == 1u && bench->app == SKY_APP_STANDBY &&
+                      bench->motor.state == SKY_BLDC_IDLE && !s2 && !bench->press_pending &&
+                      !steering && bench->servo.ready && bench->servo.pulse_us == SKY_SERVO_CENTER_US;
+#if SKY_Z129_MODE != SKY_Z129_OFF
+    /* 兼容旧的可选转角标定。增量编码器与 IMU 同时启用时陀螺仍可自动校零。 */
+    sky_steer_angle_poll(&bench->angle, now_us, calibrate, allowed);
+    calibrate = 0u;
+#endif
+    uint8_t can_align = allowed && !bench->feedback.valid && !bench->gate.fault;
+    sky_imu_update(&bench->imu, SKY_IMU_ENABLED && calibrate, can_align);
+    /* 先更新同拍观测，避免控制器在姿态失效时多用一次旧航向。 */
+    sky_attitude_update(&bench->attitude, &bench->imu, now_us, can_align);
+    sky_gps_poll(&bench->gps, now_us);
+    /* 将当前驱动配置的预期转向视为车轮前行。无测速的手推试验按车头朝前处理。 */
+    sky_motor_direction_t forward = SKY_SPEED_EXPECT_REVERSE ? SKY_DIR_REVERSE : SKY_DIR_FORWARD;
+    uint8_t allow_course = bench->imu.cal != SKY_IMU_CAL_BUSY && bench->gate.fault != SKY_FAULT_DIRECTION &&
+                           (!bench->feedback.valid || bench->feedback.direction == forward);
+    sky_heading_update(&bench->heading, &bench->attitude, &bench->gps, now_us, allow_course);
+
+    /* 导航每 1 ms 检查定位、目标及航向闭环状态；新定位的方位角在航向闭环之前下发。 */
+    uint8_t was_auto = bench->heading_ctrl.state == SKY_HCTRL_AUTO;
+    sync_navigation(bench);
+    sky_wp_input_t nav;
+    nav.gps = &bench->gps;
+    nav.ctrl_state = bench->heading_ctrl.state;
+    nav.ctrl_reason = bench->heading_ctrl.reason;
+    nav.running = bench->app == SKY_APP_RUN && !bench->gate.fault && !bench->nav_switch_stop;
+    nav.manual = steering != 0u;
+    sky_waypoint_update(&bench->waypoint, &nav, now_us);
+    if (bench->waypoint.target_fresh)
+    {
+        sky_heading_ctrl_set_nav_target(&bench->heading_ctrl, bench->waypoint.geo.bearing_cdeg);
+    }
+
+    /* 1 ms 检查接管条件，10 ms 同步更新纵向 PI 和横向 PD，漏拍不补算。 */
+    uint8_t due = sky_periodic_take(&bench->control_base_us, now_us, SKY_SPEED_PERIOD_US) != 0u;
+    uint8_t stop = due ? control_step(bench, now_us) : 0u;
+    uint8_t running = bench->app == SKY_APP_RUN && !bench->gate.fault;
+    if (due && bench->waypoint.enabled && nav.running != running)
+    {
+        /* 当拍同步启停，避免刚启动便换目标时仍按待机处理。相同定位不会重复解算。 */
+        nav.running = running;
+        sky_waypoint_update(&bench->waypoint, &nav, now_us);
+    }
+    sky_hctrl_input_t input;
+    input.att = &bench->attitude;
+    input.heading = &bench->heading;
+    input.gps = &bench->gps;
+    input.running = running;
+    input.drive_ready = bench->steer_keys.armed && bench->speed.mode == SKY_SPEED_PI &&
+                        bench->feedback.valid && bench->feedback.direction == forward;
+    input.manual = steering != 0u;
+    input.control_due = due;
+    /* 导航未授权自动转向时撤销自动请求；导航关闭时始终授权。 */
+    input.hold = !bench->waypoint.auto_allowed || bench->nav_switch_stop;
+    sky_heading_ctrl_step(&bench->heading_ctrl, &input, now_us);
+    if (due)
+    {
+        /* 两键冲突或单键消抖期间，自动已撤销，手动请求也为零。 */
+        int16_t request = steering ? bench->steer_keys.request_pm : bench->heading_ctrl.request_pm;
+        sky_gate_publish(&bench->gate, now_us, bench->app, stop, bench->speed.request_pm, request);
+    }
+    else if (was_auto && bench->heading_ctrl.state != SKY_HCTRL_AUTO)
+    {
+        sky_gate_center_steering(&bench->gate);
+    }
+    sky_bldc_step(&bench->motor, now_us, &bench->gate);
+    sky_servo_apply(&bench->servo, now_us, &bench->gate.cmd);
+    if (previous == SKY_FAULT_NONE && bench->gate.fault != SKY_FAULT_NONE)
+    {
+        enter_fault(bench, now_us);
+    }
+    report(bench, now_us);
+}

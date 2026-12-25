@@ -27,103 +27,32 @@
 #include "Ifx_Types.h"
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
-#include "Gtm/Std/IfxGtm_Tom.h"
-#include "Stm/Std/IfxStm.h"
-#include "_PinMap/IfxGtm_PinMap.h"
-#include "IfxPort.h"
-
-/* V2.5 无刷 1 (P1)：P02.5 -> PWMIN，P02.4 -> DIRIN。仅架空台架测试。 */
-#define PWM_TOM      (&MODULE_GTM.TOM[0])
-#define PWM_CH       IfxGtm_Tom_Ch_13
-#define PWM_HZ       1000u
-#define DUTY_MAX_PM  80u    /* 千分比，8% */
-/* 这块底板的 S2 实测接到 TC377 P20.6，按下为低电平。 */
-#define TEST_KEY_PORT (&MODULE_P20)
-#define TEST_KEY_PIN  6u
+#include "code/app/sky_bench.h"
+#include "code/services/sky_time.h"
 
 IFX_ALIGN(4) IfxCpu_syncEvent g_cpuSyncEvent = 0;
 
-static uint16 pwm_test_init(void)
-{
-    Ifx_GTM_TOM_TGC *tgc = IfxGtm_Tom_Ch_getTgcPointer(PWM_TOM, 1u);
-    uint32 period;
-
-    IfxPort_setPinModeInput(TEST_KEY_PORT, TEST_KEY_PIN, IfxPort_InputMode_pullUp);
-    IfxPort_setPinLow(&MODULE_P02, 4u);
-    IfxPort_setPinModeOutput(&MODULE_P02, 4u, IfxPort_OutputMode_pushPull, IfxPort_OutputIdx_general);
-    IfxPort_setPinLow(&MODULE_P02, 5u);
-    IfxPort_setPinModeOutput(&MODULE_P02, 5u, IfxPort_OutputMode_pushPull, IfxPort_OutputIdx_general);
-
-    IfxGtm_enable(&MODULE_GTM);
-    while (!IfxGtm_isEnabled(&MODULE_GTM)) {}
-    IfxGtm_Cmu_setGclkFrequency(&MODULE_GTM, IfxGtm_Cmu_getModuleFrequency(&MODULE_GTM));
-    IfxGtm_Cmu_enableClocks(&MODULE_GTM, IFXGTM_CMU_CLKEN_FXCLK);
-    /* FXCLK1 = GCLK / 16，1 kHz 周期可放进 TOM 的 16 位比较寄存器。 */
-    period = (uint32)(IfxGtm_Cmu_getFxClkFrequency(&MODULE_GTM, IfxGtm_Cmu_Fxclk_1, TRUE) / PWM_HZ);
-    if (period < 1000u || period > 65535u)
-    {
-        return 0u;  /* 保持 GPIO 低电平 */
-    }
-
-    IfxGtm_Tom_Ch_setClockSource(PWM_TOM, PWM_CH, IfxGtm_Tom_Ch_ClkSrc_cmuFxclk1);
-    IfxGtm_Tom_Ch_setSignalLevel(PWM_TOM, PWM_CH, Ifx_ActiveState_high);
-    IfxGtm_Tom_Ch_setCompareShadow(PWM_TOM, PWM_CH, (uint16)period, 0u);
-    IfxGtm_Tom_Tgc_enableChannelUpdate(tgc, PWM_CH, TRUE);
-    IfxGtm_Tom_Tgc_setChannelForceUpdate(tgc, PWM_CH, TRUE, TRUE);
-    IfxGtm_Tom_Tgc_enableChannel(tgc, PWM_CH, TRUE, FALSE);
-    IfxGtm_Tom_Tgc_enableChannelOutput(tgc, PWM_CH, TRUE, FALSE);
-    IfxGtm_Tom_Tgc_trigger(tgc);
-    IfxGtm_PinMap_setTomTout(&IfxGtm_TOM0_13_TOUT5_P02_5_OUT, IfxPort_OutputMode_pushPull,
-                             IfxPort_PadDriver_cmosAutomotiveSpeed1);
-    return (uint16)period;
-}
-
-static void wait_key_level(boolean high, uint32 ticks_per_ms)
-{
-    uint32 stable_ms = 0u;
-    while (stable_ms < 20u)
-    {
-        IfxStm_waitTicks(&MODULE_STM0, ticks_per_ms);
-        stable_ms = (IfxPort_getPinState(TEST_KEY_PORT, TEST_KEY_PIN) == high) ? stable_ms + 1u : 0u;
-    }
-}
+/* V0.13 地面台架，ADS 可观察 g_bench.waypoint、heading_ctrl、heading、gps、attitude、servo 和 speed。 */
+static sky_bench_t g_bench;
 
 void core0_main(void)
 {
     IfxCpu_enableInterrupts();
-    
+
     /* !!WATCHDOG0 AND SAFETY WATCHDOG ARE DISABLED HERE!!
      * Enable the watchdogs and service them periodically if it is required
      */
     IfxScuWdt_disableCpuWatchdog(IfxScuWdt_getCpuWatchdogPassword());
     IfxScuWdt_disableSafetyWatchdog(IfxScuWdt_getSafetyWatchdogPassword());
-    
+
     /* Wait for CPU sync event */
     IfxCpu_emitEvent(&g_cpuSyncEvent);
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
 
-    const uint16 period = pwm_test_init();
-    const uint32 ticks_per_ms = (uint32)IfxStm_getTicksFromMilliseconds(&MODULE_STM0, 1u);
+    sky_time_init();
+    sky_bench_init(&g_bench);
     while (1)
     {
-        /* 上电或超时后必须先松开，再按住 S2。运行时松手无需等消抖。 */
-        wait_key_level(TRUE, ticks_per_ms);
-        wait_key_level(FALSE, ticks_per_ms);
-        for (uint32 ms = 0u; ms < 3000u && !IfxPort_getPinState(TEST_KEY_PORT, TEST_KEY_PIN); ++ms)
-        {
-            uint32 duty_pm = 1u + ms / 5u;  /* 每 5 ms 增加 1‰ */
-            if (duty_pm > DUTY_MAX_PM)
-            {
-                duty_pm = DUTY_MAX_PM;
-            }
-            IfxGtm_Tom_Ch_setCompareOneShadow(PWM_TOM, PWM_CH, (uint16)(period * duty_pm / 1000u));
-            IfxStm_waitTicks(&MODULE_STM0, ticks_per_ms);
-        }
-
-        /* 先送 10 ms 的 1‰ 脉冲，让 TC264 捕获刹车值 (约 5/5000)，再拉低。
-         * 直接停掉脉冲会让输入捕获暂时保留最后一次油门。 */
-        IfxGtm_Tom_Ch_setCompareOneShadow(PWM_TOM, PWM_CH, (uint16)(period / 1000u));
-        IfxStm_waitTicks(&MODULE_STM0, 10u * ticks_per_ms);
-        IfxGtm_Tom_Ch_setCompareOneShadow(PWM_TOM, PWM_CH, 0u);
+        sky_bench_poll(&g_bench, sky_time_us());
     }
 }
