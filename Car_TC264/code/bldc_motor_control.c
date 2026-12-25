@@ -58,12 +58,7 @@ void motor_information_out_init(void)
 //-------------------------------------------------------------------------------------------------------------------
 void motor_set_dir(void)
 {
-    if(gpio_get_level(MOTOR_DIR_IN_PIN) != motor_control.set_dir)
-    {
-        motor_control.set_dir = gpio_get_level(MOTOR_DIR_IN_PIN);
-
-        advance_switch();
-    }
+    // V0.13 配对台架固定 DIR 低。高电平由接收保护锁止，不在运行中切换换相表。
     motor_dir_out();
 }
 
@@ -239,19 +234,6 @@ void motor_check(void)
 
 #endif
 
-#if BLDC_BRAKE_ENABLE == DRIVER_ENABLE                          // 启动刹车功能
-
-    if(spe_g.speed.duty <= 10)                                  // 当占空比极小时 将刹车标志位 置位
-    {
-        motor_control.brake_flag = 1;                           // 刹车标志位置位
-    }
-    else
-    {
-        motor_control.brake_flag = 0;                           // 刹车标志位清除
-    }
-
-#endif
-
 #if BATTERY_PROTECT == DRIVER_ENABLE                            // 启动电池电压保护功能
 
     if(motor_control.battery_state == LOW_VOLTAGE)              // 当电压异常时 将保护状态更新
@@ -270,6 +252,22 @@ void motor_check(void)
 
 #endif
 
+    // 先取本周期的受保护请求，再按同一份请求决定刹车和换相表。
+    pwm_input_step();
+    spe_g.speed.duty = pwm_in_duty;
+
+#if BLDC_BRAKE_ENABLE == DRIVER_ENABLE
+    if(spe_g.speed.duty <= 10)                                  // 当占空比极小时 将刹车标志位 置位
+    {
+        motor_control.brake_flag = 1;                           // 刹车标志位置位
+    }
+    else
+    {
+        motor_control.brake_flag = 0;                           // 刹车标志位清除
+    }
+
+#endif
+
     if(last_brake_flag != motor_control.brake_flag || last_protect_state != motor_control.protect_state)   // 如果刹车状态 或者 保护状态 有变化 则更新换相表
     {
         advance_switch();                                       // 更新换相表
@@ -284,18 +282,8 @@ void motor_check(void)
 //-------------------------------------------------------------------------------------------------------------------
 void motor_duty_output(void)
 {
-    uint32 ouput_duty = 0;
-
-    if(motor_control.run_model)
-    {
-        spe_g.speed.duty = (uint32)(adc_information.potentiometer_value * PWM_PRIOD_LOAD);
-    }
-    else
-    {
-        spe_g.speed.duty = pwm_in_duty;
-    }
-
-    ouput_duty = spe_g.speed.duty;
+    // 配对台架只接受受保护的 PWM，板载电位器不能绕过使能与限幅。
+    uint32 ouput_duty = spe_g.speed.duty;
 
     if(motor_control.protect_state != NORMAL_RUN)
     {
@@ -342,7 +330,7 @@ void motor_init(void)
 
     motor_control.run_model  = USER_INPUT;                          // 初始默认为用户输入模式
 
-    motor_control.set_dir    = gpio_get_level(MOTOR_DIR_IN_PIN);    // 读取方向信息
+    motor_control.set_dir    = REVERSE;                             // 与 TC377 固定的 P02.4 低电平一致
 
     motor_information_out_init();                                   // 初始化运行信息输出端口
 

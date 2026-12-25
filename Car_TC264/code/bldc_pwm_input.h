@@ -46,5 +46,6 @@
 extern uint16 pwm_in_duty;
 
 void pwm_input_init(void);
+void pwm_input_step(void);
 
 #endif

@@ -18,6 +18,11 @@ tools/test/test_heading
 tools/test/test_heading_ctrl
 tools/test/test_geo
 tools/test/test_waypoint
+tools/test/test_pwm_guard
+tools/test/test_course
+tools/test/test_route
+tools/test/test_ground
+tools/test/test_ground_replay
 
 # ADS / Eclipse 工作区与工程输出
 .metadata/

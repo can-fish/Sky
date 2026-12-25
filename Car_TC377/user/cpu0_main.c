@@ -27,13 +27,24 @@
 #include "Ifx_Types.h"
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
+#include "code/app/sky_course_replay.h"
+#if SKY_COURSE_REPLAY == 2
+#include "code/app/sky_ground_replay.h"
+#elif !SKY_COURSE_REPLAY
 #include "code/app/sky_bench.h"
+#endif
 #include "code/services/sky_time.h"
 
 IFX_ALIGN(4) IfxCpu_syncEvent g_cpuSyncEvent = 0;
 
+#if SKY_COURSE_REPLAY == 2
+static sky_ground_replay_t g_ground_replay;
+#elif SKY_COURSE_REPLAY == 1
+static sky_course_replay_t g_course_replay;
+#else
 /* V0.13 地面台架，ADS 可观察 g_bench.waypoint、heading_ctrl、heading、gps、attitude、servo 和 speed。 */
 static sky_bench_t g_bench;
+#endif
 
 void core0_main(void)
 {
@@ -50,9 +61,23 @@ void core0_main(void)
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
 
     sky_time_init();
+#if SKY_COURSE_REPLAY == 2
+    sky_ground_replay_init(&g_ground_replay, sky_time_us());
+    while (1)
+    {
+        sky_ground_replay_poll(&g_ground_replay, sky_time_us());
+    }
+#elif SKY_COURSE_REPLAY == 1
+    sky_course_replay_init(&g_course_replay, sky_time_us());
+    while (1)
+    {
+        sky_course_replay_poll(&g_course_replay, sky_time_us());
+    }
+#else
     sky_bench_init(&g_bench);
     while (1)
     {
         sky_bench_poll(&g_bench, sky_time_us());
     }
+#endif
 }

@@ -1,6 +1,6 @@
-# TC377 纯逻辑模块的主机测试与假电机模拟（不依赖任何芯片库，PC 上直接跑）
+# 纯逻辑模块的主机测试与假电机模拟（不依赖任何芯片库，PC 上直接跑）
 #
-#   make          协议、共享数据、PI、姿态、GPS、航向、单航点与非阻塞台架（要求 GCC + pthread）
+#   make          协议、共享数据、PI、姿态、GPS、航向、单航点、非阻塞台架、PWM 驱动保护、路线与赛程（要求 GCC + pthread）
 #   make legacy   另行恢复旧仲裁和测试模式源码后运行旧测试
 #   make sim      同样需要旧模块及 python + matplotlib
 #
@@ -12,6 +12,7 @@ CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -O1 -g
 
 ROOT    := ../..
 CAR     := $(ROOT)/Car_TC377
+PWM_GUARD := $(ROOT)/Car_TC264/code
 INC     := -I$(CAR)
 PI_C    := $(CAR)/code/control/sky_speed_pi.c
 GPS_SRC := $(CAR)/code/bsp/sky_tau1201.c $(CAR)/code/estimator/sky_gps.c mocks/tau1201_mock.c
@@ -38,10 +39,10 @@ EXE  :=
 OUT  ?= /tmp/sky_sim
 endif
 
-.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench legacy sim clean
+.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground legacy sim clean
 all: test
 
-test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench
+test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground
 
 protocol:
 	$(MAKE) -C $(ROOT)/Common/test test
@@ -127,6 +128,48 @@ bench: test_bench$(EXE)
 test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR)
 	$(CC) $(CFLAGS) $(INC) -Imocks -o $@ $(BENCH_SRC) -lm
 
+PWM_GUARD_SRC := test_pwm_guard.c pwm_pair.c $(PWM_GUARD)/bldc_pwm_guard.c $(CAR)/code/actuator/sky_bldc.c
+PWM_GUARD_HDR := $(PWM_GUARD)/bldc_pwm_guard.h $(CAR)/code/actuator/sky_bldc.h \
+                 $(CAR)/code/bsp/sky_pwm.h $(GATE_C:.c=.h) $(CAR)/code/app/sky_app.h \
+                 $(CAR)/code/actuator/sky_bldc_feedback.h $(wildcard $(CAR)/code/control/sky_speed*.h) \
+                 $(CAR)/code/common/sky_contracts.h $(CAR)/code/common/sky_stamp.h sky_test.h
+pwm_guard: test_pwm_guard$(EXE)
+	./test_pwm_guard$(EXE)
+
+test_pwm_guard$(EXE): $(PWM_GUARD_SRC) $(PWM_GUARD_HDR)
+	$(CC) $(CFLAGS) $(INC) -I$(PWM_GUARD) -o $@ $(PWM_GUARD_SRC)
+
+ROUTE_SRC := $(CAR)/code/mission/sky_route.c $(CAR)/code/mission/sky_course.c
+ROUTE_HDR := $(CAR)/code/mission/sky_route.h $(CAR)/code/mission/sky_course.h \
+             $(CAR)/code/common/sky_contracts.h $(CAR)/code/common/sky_stamp.h sky_test.h
+route: test_route$(EXE)
+	./test_route$(EXE)
+
+test_route$(EXE): test_route.c $(ROUTE_SRC) $(ROUTE_HDR)
+	$(CC) $(CFLAGS) $(INC) -o $@ test_route.c $(ROUTE_SRC) -lm
+
+COURSE_SRC := test_course.c $(ROUTE_SRC) $(CAR)/code/app/sky_course_replay.c
+COURSE_HDR := $(ROUTE_HDR) $(CAR)/code/app/sky_course_replay.h $(CAR)/code/app/sky_replay_line.h \
+              $(CAR)/code/services/sky_periodic.h $(CAR)/code/bsp/sky_uart.h
+course: test_course$(EXE)
+	./test_course$(EXE)
+
+test_course$(EXE): $(COURSE_SRC) $(COURSE_HDR)
+	$(CC) $(CFLAGS) $(INC) -o $@ $(COURSE_SRC) -lm
+
+GROUND_SRC := $(CAR)/code/estimator/sky_ground.c $(GEO_C)
+GROUND_REPLAY_SRC := $(GROUND_SRC) $(ATT_C) $(HEADING_C) $(ROUTE_SRC) $(CAR)/code/app/sky_ground_replay.c
+ground: test_ground$(EXE) test_ground_replay$(EXE)
+	./test_ground$(EXE)
+	./test_ground_replay$(EXE)
+
+test_ground$(EXE): test_ground.c $(GROUND_SRC) $(GPS_HDR) $(ATT_HDR) $(ROUTE_HDR)
+	$(CC) $(CFLAGS) $(INC) -o $@ test_ground.c $(GROUND_SRC) -lm
+
+test_ground_replay$(EXE): test_ground_replay.c $(GROUND_REPLAY_SRC) $(GPS_HDR) $(ATT_HDR) $(COURSE_HDR) \
+                         $(CAR)/code/app/sky_ground_replay.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_ground_replay.c $(GROUND_REPLAY_SRC) -lm
+
 ifeq ($(words $(wildcard $(PI_C) $(GATE_C) $(MODE_C))),3)
 legacy: test_speed_pi$(EXE) test_gate$(EXE) test_mode_RAMP$(EXE) \
       test_mode_STEPS$(EXE) test_mode_FIX$(EXE) test_mode_TRACK$(EXE)
@@ -161,4 +204,5 @@ legacy sim:
 endif
 
 clean:
-	rm -f test_shared$(EXE) test_bench$(EXE) test_speed_pi$(EXE) test_attitude$(EXE) test_gps$(EXE) test_heading$(EXE) test_heading_ctrl$(EXE) test_geo$(EXE) test_waypoint$(EXE) test_gate$(EXE) test_mode_*$(EXE) sim_motor$(EXE)
+	rm -f test_ground$(EXE) test_ground_replay$(EXE)
+	rm -f test_shared$(EXE) test_bench$(EXE) test_speed_pi$(EXE) test_attitude$(EXE) test_gps$(EXE) test_heading$(EXE) test_heading_ctrl$(EXE) test_geo$(EXE) test_waypoint$(EXE) test_pwm_guard$(EXE) test_course$(EXE) test_route$(EXE) test_gate$(EXE) test_mode_*$(EXE) sim_motor$(EXE)

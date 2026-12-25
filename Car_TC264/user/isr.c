@@ -75,11 +75,11 @@ IFX_INTERRUPT(cc61_pit_ch1_isr, 0, CCU6_1_CH1_ISR_PRIORITY)
 
     bldc_adc_loop();                                // ADC 采集 循环函数
 
-    motor_check();                                  // 电机状态检测 包括过流、电压异常、温度异常等
+    bldc_gpio_loop();                               // 先更新本周期的模式、使能和保护输入
 
-    bldc_gpio_loop();                               // GPIO 功能 循环函数
+    motor_check();                                  // 同周期检查输入、保护并选择刹车状态
 
-    motor_set_dir();                                // 设置电机旋转方向 以及 输出实际旋转方向
+    motor_set_dir();                                // 输出实际旋转方向，配对版固定指令方向
 
     motor_speed_out();                              // 输出电机旋转速度
 

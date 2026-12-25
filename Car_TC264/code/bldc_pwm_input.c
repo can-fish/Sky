@@ -34,6 +34,10 @@
 ********************************************************************************************************************/
 
 #include "bldc_pwm_input.h"
+#include "bldc_pwm_guard.h"
+#include "IfxStm.h"
+
+volatile pwm_guard_t pwm_in_guard;
 
 uint16 pwm_in_duty;
 
@@ -43,39 +47,30 @@ IFX_INTERRUPT(gtm_pwm_in_isr, 0, GTM_PWM_IN_PRIORITY);
 
 void gtm_pwm_in_isr(void)
 {
-    static int16 new_data_filter = 0;               // 定义新数据滤波计次变量
+    uint32 now = IfxStm_getLower(&MODULE_STM0);
+    IfxGtm_Tim_In_update(&pwm_in_capture);
 
-    IfxGtm_Tim_In_update(&pwm_in_capture);          // 调用数据更新函数
+    // 仅处理本次捕获，禁止从引脚电平推断油门或沿用旧寄存器。
+    uint8 coherent = pwm_in_capture.newData && pwm_in_capture.dataCoherent &&
+                     !pwm_in_capture.dataLost && !pwm_in_capture.overflowCnt &&
+                     !pwm_in_capture.glitch;
+    pwm_guard_capture(&pwm_in_guard, now, pwm_in_capture.periodTick,
+                      pwm_in_capture.pulseLengthTick, coherent);
+}
 
-    if(FALSE == pwm_in_capture.newData)             // 若未更新数据(未正常捕获 意味着输入为常高电平 或者 常低电平)
-    {
-        if(++ new_data_filter >= 3)                 // 连续 n 次均未更新数据 认为当前确实没有 pwm 控制信号
-        {
-            pwm_in_capture.periodTick       = 20000;// 周期值设置为 20000
-
-            if(gpio_get_level(MOTOR_PWM_IN_PIN))    // 获取捕获引脚电平状态
-            {
-                pwm_in_capture.pulseLengthTick  = 20000;    // 若为常高电平 则当前可能是拉满占空比
-            }
-            else
-            {
-                pwm_in_capture.pulseLengthTick = 0;         // 若为常低电平 则当前可能是 0 占空比
-            }
-
-            new_data_filter = 3;                    // 滤波计次数据限幅
-        }
-    }
-    else
-    {
-        new_data_filter = 0;
-    }
-
-    pwm_in_duty = (uint16)func_limit_ab((pwm_in_capture.pulseLengthTick * PWM_PRIOD_LOAD / pwm_in_capture.periodTick), 0, PWM_PRIOD_LOAD);
-
-    if(gpio_get_level(EN_PIN))      // 使能无效 占空比强制清除
-    {
-        pwm_in_duty = 0;
-    }
+// CPU0 的 1 ms 任务独立检查超时。仅在读取输入和更新保护状态时屏蔽嵌套中断。
+void pwm_input_step(void)
+{
+    uint32 mask = interrupt_global_disable();
+    uint8 enabled = !gpio_get_level(EN_PIN);
+    uint8 inhibit = motor_control.run_model != USER_INPUT ||
+                    motor_control.protect_state != NORMAL_RUN ||
+                    (enabled && motor_control.brake_pin_state) ||
+                    gpio_get_level(MOTOR_DIR_IN_PIN);
+    uint8 high = gpio_get_level(MOTOR_PWM_IN_PIN);
+    pwm_in_duty = pwm_guard_service(&pwm_in_guard, IfxStm_getLower(&MODULE_STM0),
+                                    enabled, high, inhibit);
+    interrupt_global_enable(mask);
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -90,7 +85,7 @@ void pwm_input_init(void)
 
     if(!(MODULE_GTM.CMU.CLK_EN.U & 0x2))                                        // 检查时钟通道是否使能
     {
-        IfxGtm_Cmu_setClkFrequency(&MODULE_GTM, IfxGtm_Cmu_Clk_1, (float)FCY);  // 配置时钟频率 100Mhz
+        IfxGtm_Cmu_setClkFrequency(&MODULE_GTM, IfxGtm_Cmu_Clk_0, (float)FCY);  // 配置时钟频率 100Mhz
 
         IfxGtm_Cmu_enableClocks(&MODULE_GTM, IFXGTM_CMU_CLKEN_CLK0);            // 使能时钟
     }
@@ -107,17 +102,20 @@ void pwm_input_init(void)
 
     config.capture.irqOnNewVal          = TRUE;                                 // 使能数据更新中断
 
-    config.capture.irqOnCntOverflow     = TRUE;                                 // 使能计数溢出中断
+    config.capture.irqOnCntOverflow     = FALSE;                                // 静态低电平时无捕获中断，超时由 STM 判断
 
-    config.timeout.clock                = IfxGtm_Cmu_Clk_1;                     // 选择时钟通道
+    config.capture.clock                = IfxGtm_Cmu_Clk_0;                     // TIM 与周期校验均按 100 MHz
 
     config.filter.inputPin              = &IfxGtm_TIM2_2_TIN70_P20_14_IN;       // 选择实际引脚
 
     config.filter.inputPinMode          = IfxPort_InputMode_pullDown;           // 选择引脚工作模式
 
-    IfxGtm_Tim_In_init(&pwm_in_capture, &config);                               // 定时器输入捕获参数配置
-
-    pwm_in_capture.periodTick           = 20000;                                // 配置输入捕获定时器周期值
+    sint32 ticks = IfxStm_getTicksFromMilliseconds(&MODULE_STM0, 1u);
+    boolean ready = IfxGtm_Tim_In_init(&pwm_in_capture, &config);
+    pwm_in_duty = 0u;
+    ready = ready && FCY == 100000000u && PWM_PRIOD_LOAD == 5000u;
+    pwm_guard_init(&pwm_in_guard, ready && ticks > 0 ? (uint32)ticks : 0u,
+                   IfxStm_getLower(&MODULE_STM0));
 
     gpio_init(MOTOR_DIR_IN_PIN, GPI, 0, GPI_PULL_DOWN);                         // 初始化方向设置引脚
 }
