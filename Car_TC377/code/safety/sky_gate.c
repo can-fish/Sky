@@ -21,6 +21,11 @@ static void trip(sky_gate_t *gate, uint32_t now_us, sky_fault_t reason)
     gate->limited = 0u;
 }
 
+void sky_gate_ground_fault(sky_gate_t *gate, uint32_t now_us)
+{
+    trip(gate, now_us, SKY_FAULT_GROUND_OBSERVATION);
+}
+
 void sky_gate_check(sky_gate_t *gate, uint32_t now_us, uint8_t clock_ok, uint8_t pwm_ok,
                     uint8_t servo_ok, uint8_t stopping)
 {
@@ -71,7 +76,8 @@ uint8_t sky_gate_acknowledge(sky_gate_t *gate, uint8_t healthy, uint16_t applied
 {
     /* 初始化错误需要重新上电自检。可恢复故障须先恢复周期且已经执行零指令。 */
     uint8_t recoverable = gate->fault == SKY_FAULT_TIMEOUT || gate->fault == SKY_FAULT_START_TIMEOUT ||
-                          gate->fault == SKY_FAULT_FB_LOST || gate->fault == SKY_FAULT_DIRECTION;
+                          gate->fault == SKY_FAULT_FB_LOST || gate->fault == SKY_FAULT_DIRECTION ||
+                          gate->fault == SKY_FAULT_GROUND_OBSERVATION;
     if (!recoverable || !healthy || applied_pm != 0u ||
         gate->cmd.drive_mode != SKY_DRIVE_DISABLED || gate->cmd.drive_value != 0)
     {

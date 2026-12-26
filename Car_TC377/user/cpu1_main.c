@@ -27,6 +27,7 @@
 #include "Ifx_Types.h"
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
+#include "code/bsp/sky_mt9v03x.h"
 
 extern IfxCpu_syncEvent g_cpuSyncEvent;
 
@@ -42,8 +43,15 @@ void core1_main(void)
     /* Wait for CPU sync event */
     IfxCpu_emitEvent(&g_cpuSyncEvent);
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
+
+#if SKY_CAMERA_MODE
+    sky_mt9v03x_init();
+#endif
     
     while(1)
     {
+#if SKY_CAMERA_MODE == 2
+        sky_mt9v03x_poll();
+#endif
     }
 }

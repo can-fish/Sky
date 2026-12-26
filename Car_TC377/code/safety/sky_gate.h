@@ -22,7 +22,8 @@ typedef enum {
     SKY_FAULT_FB_INIT,
     SKY_FAULT_START_TIMEOUT,
     SKY_FAULT_FB_LOST,
-    SKY_FAULT_DIRECTION
+    SKY_FAULT_DIRECTION,
+    SKY_FAULT_GROUND_OBSERVATION
 } sky_fault_t;
 
 typedef struct {
@@ -40,6 +41,7 @@ void sky_gate_check_speed(sky_gate_t *gate, uint32_t now_us, const sky_speed_t *
                           const sky_bldc_feedback_t *fb);
 /* 两次控制发布之间可单独撤销转向，不得给电机授权续期。 */
 void sky_gate_center_steering(sky_gate_t *gate);
+void sky_gate_ground_fault(sky_gate_t *gate, uint32_t now_us);
 void sky_gate_publish(sky_gate_t *gate, uint32_t now_us, sky_app_state_t state,
                       uint8_t stop, uint16_t requested_pm, int32_t steer_pm);
 uint8_t sky_gate_acknowledge(sky_gate_t *gate, uint8_t healthy, uint16_t applied_pm);

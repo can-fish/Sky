@@ -9,7 +9,7 @@
 static const char *const app_names[] = {"BOOT", "SELF_TEST", "STANDBY", "RUN", "FINISHED", "FAULT"};
 static const char *const motor_names[] = {"DISABLED", "IDLE", "RAMP", "HOLD", "STOPPING"};
 static const char *const fault_names[] = {"NONE", "CLOCK", "PWM_INIT", "TIMEOUT", "APP", "SERVO_INIT",
-                                         "FB_INIT", "START_TIMEOUT", "FB_LOST", "DIRECTION"};
+                                         "FB_INIT", "START_TIMEOUT", "FB_LOST", "DIRECTION", "GROUND_OBS"};
 static const char *const speed_names[] = {"OFF", "START", "PI"};
 static const char *const dir_names[] = {"UNK", "FWD", "REV"};
 static const char *const fb_names[] = {"OFF", "WAIT", "SYNC", "OK", "STALE", "BAD", "GAP"};

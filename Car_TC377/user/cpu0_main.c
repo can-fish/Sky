@@ -28,6 +28,10 @@
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
 #include "code/app/sky_course_replay.h"
+#include "code/app/sky_ground_run_config.h"
+#if SKY_GROUND_RUN && SKY_COURSE_REPLAY
+#error "Ground run requires SKY_COURSE_REPLAY=0"
+#endif
 #if SKY_COURSE_REPLAY == 7
 #include "code/app/sky_wing_replay.h"
 #elif SKY_COURSE_REPLAY == 6
@@ -125,6 +129,17 @@ void core0_main(void)
     }
 #else
     sky_bench_init(&g_bench);
+#if SKY_GROUND_RUN
+    const sky_ground_run_config_t ground = {
+        .cruise_rpm = SKY_GROUND_CRUISE_RPM,
+        .crawl_rpm = SKY_GROUND_CRAWL_RPM,
+        .wheelbase_mm = SKY_GROUND_WHEELBASE_MM,
+        .full_steer_mrad = SKY_GROUND_FULL_STEER_MRAD,
+        .gap_clear_mm = SKY_GROUND_GAP_CLEAR_MM,
+        .brake_mm = SKY_GROUND_BRAKE_MM
+    };
+    sky_bench_enable_ground_run(&g_bench, &ground);
+#endif
     while (1)
     {
         sky_bench_poll(&g_bench, sky_time_us());

@@ -1318,6 +1318,35 @@ static void test_gps_bench(void)
 }
 
 #if SKY_IMU_ENABLED
+static void test_wingless_control(void)
+{
+    const sky_ground_run_config_t ground = { 1800, 900, 215, 450, 550, 300 };
+    mock_imu.online = 1u;
+    boot(0u, 1u);
+    sky_bench_enable_ground_run(&bench, &ground);
+    sample_ms(2100u, 0u);
+    sample_ms(30u, 1u);
+    CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "no live visual observation prevents start");
+    sample_ms(30u, 0u);
+    sky_ground_observation_t obs = { .seq = 1u, .t_capture_us = now_us, .valid = 1u,
+        .quality = 90u, .view = SKY_VIEW_PATH, .path_x_mm = 1000, .path_y_mm = 240 };
+    sky_ground_observation_publish(&obs);
+    sample_ms(30u, 1u);
+    CHECK(bench.app == SKY_APP_RUN && pwm_pm && steer_us > SKY_SERVO_CENTER_US,
+          "S2 and fresh perception drive through the real PWM and steering adapters");
+    ++obs.seq;
+    obs.t_capture_us = now_us;
+    obs.view = SKY_VIEW_APPROACH;
+    obs.entry_mm = 700u;
+    sky_ground_observation_publish(&obs);
+    speed_ms(30u, 1000u, 0u);
+    CHECK(bench.speed.target_rpm == ground.crawl_rpm, "approach reaches the real speed controller");
+    speed_ms(70u, 1000u, 0u);
+    CHECK(bench.app == SKY_APP_FAULT && bench.gate.fault == SKY_FAULT_GROUND_OBSERVATION &&
+          !pwm_pm && steer_us == SKY_SERVO_CENTER_US, "camera timeout drops PWM and centers steering");
+    mock_imu.online = 0u;
+}
+
 static void test_heading_control_bench(void)
 {
     mock_imu.online = 1u;
@@ -1729,6 +1758,7 @@ int main(void)
     test_steering_faults();
     test_gps_bench();
 #if SKY_IMU_ENABLED
+    test_wingless_control();
     test_heading_control_bench();
     test_waypoint_bench();
     test_waypoint_commands();

@@ -8,3 +8,8 @@ sky_shared_t g_sky_shared;
 #if defined(__TASKING__)
 #pragma section farbss restore
 #endif
+
+void sky_ground_observation_publish(const sky_ground_observation_t *obs)
+{
+    sky_ground_obs_publish(&g_sky_shared.ground_obs, obs);
+}

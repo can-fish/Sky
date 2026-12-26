@@ -12,6 +12,7 @@
 #include "code/estimator/sky_gps.h"
 #include "code/estimator/sky_heading.h"
 #include "code/mission/sky_waypoint.h"
+#include "code/mission/sky_ground_run.h"
 #include "code/services/sky_debug.h"
 
 typedef struct {
@@ -21,7 +22,7 @@ typedef struct {
     int16_t request_pm;
 } sky_steer_keys_t;
 
-/* CPU0 独占。仅用于 S2 台架，正式发车信号与赛程逻辑尚未接入。 */
+/* CPU0 独占。S2 控制台架和选装的无翼实车联调模式。 */
 typedef struct {
     sky_app_state_t app;
     sky_gate_t gate;
@@ -36,6 +37,9 @@ typedef struct {
     sky_heading_t heading;
     sky_heading_ctrl_t heading_ctrl;
     sky_waypoint_t waypoint;
+    sky_ground_run_config_t ground_config;
+    sky_ground_run_t ground_run;
+    uint8_t ground_enabled;
     uint16_t saved_target_cdeg;     /* 导航退出时恢复独立航向控制的配置 */
     uint8_t saved_ctrl_mode;
     uint8_t saved_ctrl_enabled;
@@ -56,6 +60,7 @@ typedef struct {
 } sky_bench_t;
 
 void sky_bench_init(sky_bench_t *bench);
+void sky_bench_enable_ground_run(sky_bench_t *bench, const sky_ground_run_config_t *config);
 void sky_bench_poll(sky_bench_t *bench, uint32_t now_us);
 
 #endif

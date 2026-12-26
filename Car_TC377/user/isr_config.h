@@ -16,6 +16,9 @@
 /* 占位：0 = 未启用；定值遵循 TC37x 手册优先级范围，避免与 iLLD 默认冲突 */
 #define SKY_IRQ_PRIO_NONE        0u
 
+/* CPU1 camera, PCLK through ERU OGU0 to DMA. Frame sync is polled on CPU1. */
+#define SKY_DMA_CAMERA           5u
+
 /* W3 起逐项登记（示例行，定值前保持 NONE）：
  *   #define SKY_IRQ_PRIO_ESC_RX      …    电调 UART RX（CPU2）
  *   #define SKY_IRQ_PRIO_GNSS_RX     …    GNSS UART RX（CPU2）

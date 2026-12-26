@@ -46,7 +46,15 @@ endif
 .PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report pace pace_report race race_report wing wing_report legacy sim clean
 all: test
 
-test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track slalom pace race wing
+.PHONY: ground_run
+test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground ground_run track slalom pace race wing
+
+GROUND_RUN_C := $(CAR)/code/mission/sky_ground_run.c
+ground_run: test_ground_run$(EXE)
+	./test_ground_run$(EXE)
+
+test_ground_run$(EXE): test_ground_run.c $(GROUND_RUN_C) $(GROUND_RUN_C:.c=.h) $(CAR)/code/common/sky_ground_observation.h sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_ground_run.c $(GROUND_RUN_C) -lm
 
 protocol:
 	$(MAKE) -C $(ROOT)/Common/test test
@@ -106,6 +114,7 @@ test_waypoint$(EXE): test_waypoint.c $(WP_C) $(GEO_C) $(WP_HDR) $(CAR)/code/esti
 
 # 复用应用、控制、仲裁、执行器、IMU 驱动和诊断。主机替换 GPIO、PWM、TIM、SPI、UART 和时钟。
 BENCH_SRC := test_bench.c $(GPS_SRC) $(HEADING_C) $(GEO_C) $(WP_C) $(CAR)/code/app/sky_bench.c \
+             $(CAR)/code/common/sky_shared.c $(CAR)/code/mission/sky_ground_run.c \
              $(CAR)/code/actuator/sky_bldc.c \
              $(PI_C) $(CAR)/code/control/sky_speed.c $(HCTRL_C) \
              $(CAR)/code/actuator/sky_servo.c $(CAR)/code/actuator/sky_steer_angle.c \
@@ -125,7 +134,7 @@ BENCH_HDR := mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/
              $(CAR)/code/bsp/sky_key.h $(CAR)/code/bsp/sky_pwm.h $(CAR)/code/bsp/sky_uart.h \
              $(CAR)/code/services/sky_periodic.h $(CAR)/code/services/sky_time.h \
              $(CAR)/code/services/sky_debug.h $(CAR)/code/services/sky_log.h \
-             $(wildcard $(CAR)/code/common/*.h) sky_test.h
+             $(wildcard $(CAR)/code/common/*.h) $(CAR)/code/mission/sky_ground_run.h sky_test.h
 bench: test_bench$(EXE)
 	./test_bench$(EXE)
 
@@ -296,5 +305,5 @@ clean:
 	rm -f test_pace_replay$(EXE)
 	rm -f test_slalom$(EXE) test_slalom_replay$(EXE)
 	rm -f test_track$(EXE) test_track_replay$(EXE)
-	rm -f test_ground$(EXE) test_ground_replay$(EXE)
+	rm -f test_ground$(EXE) test_ground_replay$(EXE) test_ground_run$(EXE)
 	rm -f test_shared$(EXE) test_bench$(EXE) test_speed_pi$(EXE) test_attitude$(EXE) test_gps$(EXE) test_heading$(EXE) test_heading_ctrl$(EXE) test_geo$(EXE) test_waypoint$(EXE) test_pwm_guard$(EXE) test_course$(EXE) test_route$(EXE) test_gate$(EXE) test_mode_*$(EXE) sim_motor$(EXE)
