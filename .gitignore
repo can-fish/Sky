@@ -27,6 +27,7 @@ tools/test/test_track
 tools/test/test_track_replay
 tools/test/test_slalom
 tools/test/test_slalom_replay
+tools/test/test_pace_replay
 tools/test/out/
 
 # ADS / Eclipse 工作区与工程输出

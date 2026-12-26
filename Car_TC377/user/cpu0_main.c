@@ -28,7 +28,9 @@
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
 #include "code/app/sky_course_replay.h"
-#if SKY_COURSE_REPLAY == 4
+#if SKY_COURSE_REPLAY == 5
+#include "code/app/sky_pace_replay.h"
+#elif SKY_COURSE_REPLAY == 4
 #include "code/app/sky_slalom_replay.h"
 #elif SKY_COURSE_REPLAY == 3
 #include "code/app/sky_track_replay.h"
@@ -41,7 +43,9 @@
 
 IFX_ALIGN(4) IfxCpu_syncEvent g_cpuSyncEvent = 0;
 
-#if SKY_COURSE_REPLAY == 4
+#if SKY_COURSE_REPLAY == 5
+static sky_pace_replay_t g_pace_replay;
+#elif SKY_COURSE_REPLAY == 4
 static sky_slalom_replay_t g_slalom_replay;
 #elif SKY_COURSE_REPLAY == 3
 static sky_track_replay_t g_track_replay;
@@ -69,7 +73,13 @@ void core0_main(void)
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
 
     sky_time_init();
-#if SKY_COURSE_REPLAY == 4
+#if SKY_COURSE_REPLAY == 5
+    sky_pace_replay_init(&g_pace_replay, sky_pace_demo, sky_time_us());
+    while (1)
+    {
+        sky_pace_replay_poll(&g_pace_replay, sky_time_us());
+    }
+#elif SKY_COURSE_REPLAY == 4
     sky_slalom_replay_init(&g_slalom_replay, &sky_slalom_demo, sky_time_us());
     while (1)
     {

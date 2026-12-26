@@ -2,6 +2,7 @@
 #
 #   make          协议、共享数据、PI、姿态、GPS、航向、单航点、非阻塞台架、PWM 驱动保护、路线、地面融合与跟踪（要求 GCC + pthread）
 #   make track_report   生成 V0.17 右偏起步的 CSV 和离线轨迹图（额外需要 Node.js）
+#   make pace_report    生成 V0.19 越野调速 CSV 和离线曲线（额外需要 Node.js）
 #   make legacy   另行恢复旧仲裁和测试模式源码后运行旧测试
 #   make sim      同样需要旧模块及 python + matplotlib
 #
@@ -40,10 +41,10 @@ EXE  :=
 OUT  ?= /tmp/sky_sim
 endif
 
-.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report legacy sim clean
+.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report pace pace_report legacy sim clean
 all: test
 
-test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track slalom
+test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track slalom pace
 
 protocol:
 	$(MAKE) -C $(ROOT)/Common/test test
@@ -210,6 +211,22 @@ test_slalom_replay$(EXE): test_slalom_replay.c $(SLALOM_REPLAY_SRC) $(SLALOM_HDR
                           $(CAR)/code/app/sky_replay_line.h $(CAR)/code/bsp/sky_uart.h
 	$(CC) $(CFLAGS) $(INC) -o $@ test_slalom_replay.c $(SLALOM_REPLAY_SRC) -lm
 
+PACE_SRC := $(SLALOM_REPLAY_SRC) $(CAR)/code/mission/sky_pace.c $(CAR)/code/app/sky_pace_replay.c
+PACE_HDR := $(SLALOM_HDR) $(TRACK_HDR) $(CAR)/code/mission/sky_pace.h $(CAR)/code/app/sky_pace_replay.h \
+            $(CAR)/code/app/sky_slalom_replay.h $(CAR)/code/app/sky_track_replay.h \
+            $(CAR)/code/app/sky_replay_line.h $(CAR)/code/bsp/sky_uart.h
+
+pace: test_pace_replay$(EXE)
+	./test_pace_replay$(EXE)
+
+pace_report: test_pace_replay$(EXE) plot_pace.js
+	node -e "require('node:fs').mkdirSync('out', {recursive: true})"
+	./test_pace_replay$(EXE) out/V0.19_pace.csv
+	node plot_pace.js out/V0.19_pace.csv out/V0.19_pace.html
+
+test_pace_replay$(EXE): test_pace_replay.c test_pace.c $(PACE_SRC) $(PACE_HDR) sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_pace_replay.c test_pace.c $(PACE_SRC) -lm
+
 ifeq ($(words $(wildcard $(PI_C) $(GATE_C) $(MODE_C))),3)
 legacy: test_speed_pi$(EXE) test_gate$(EXE) test_mode_RAMP$(EXE) \
       test_mode_STEPS$(EXE) test_mode_FIX$(EXE) test_mode_TRACK$(EXE)
@@ -244,6 +261,7 @@ legacy sim:
 endif
 
 clean:
+	rm -f test_pace_replay$(EXE)
 	rm -f test_slalom$(EXE) test_slalom_replay$(EXE)
 	rm -f test_track$(EXE) test_track_replay$(EXE)
 	rm -f test_ground$(EXE) test_ground_replay$(EXE)
