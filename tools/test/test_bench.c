@@ -2,7 +2,9 @@
 #include "IfxPort.h"
 #include "imu660ra_mock.h"
 #include "tau1201_mock.h"
-#include "code/app/sky_bench.h"
+#include "code/app/sky_workers.h"
+#include "code/common/sky_shared.h"
+#include "code/bsp/sky_dl1b.h"
 #include "code/bsp/sky_key.h"
 #include "code/mission/sky_waypoint_config.h"
 #include "code/bsp/sky_pwm.h"
@@ -16,6 +18,7 @@
 
 /* 只替换板级 I/O 和时间源。按键、调度、执行器均使用 TC377 的实现。 */
 static sky_bench_t bench;
+static sky_worker_t worker;
 static uint32_t now_us, samples, writes;
 static uint8_t s2, pwm_ok;
 static uint16_t pwm_pm;
@@ -206,7 +209,10 @@ static void boot(uint32_t t_us, uint8_t ready)
     steer_us = 0u;
     steer_writes = 0u;
     memset(&g_sky_log_hub, 0, sizeof(g_sky_log_hub));
+    memset(&g_sky_links, 0, sizeof(g_sky_links));
+    sky_worker_init(&worker, now_us);
     sky_bench_init(&bench);
+    sky_worker_services(&worker, now_us);
     CHECK(configured == 15u, "all four mainboard buttons are configured");
     CHECK(bench.speed.target_rpm == SKY_SPEED_TARGET_RPM && !bench.speed.request_pm,
           "configured target is loaded without output");
@@ -223,7 +229,9 @@ static void advance(uint32_t delta_us, uint8_t pressed)
     }
     now_us += delta_us;
     s2 = pressed;
+    sky_worker_gps(&worker, now_us);
     sky_bench_poll(&bench, now_us);
+    sky_worker_services(&worker, now_us);
 }
 
 static void sample_ms(uint32_t ms, uint8_t pressed)
@@ -422,12 +430,136 @@ static void test_timeout_recovery(void)
     CHECK(bench.gate.fault == SKY_FAULT_TIMEOUT && !pwm_pm, "stale stop pulse inhibited");
 }
 
+static void ui_key(uint8_t key, unsigned ms)
+{
+    steering_keys = key & 6u;
+    s5 = (key & 8u) != 0;
+    sample_ms(ms, key & 1u);
+}
+
+static void test_menu(void)
+{
+    boot(0u, 1u);
+    sky_menu_enable(&bench);
+    ui_key(1, 100);
+    CHECK(bench.menu.page == UI_CAMERA && bench.app == SKY_APP_STANDBY, "held S2 at boot");
+    ui_key(0, 30); ui_key(1, 40);
+    CHECK(bench.menu.page == UI_SENSORS && !pwm_pm, "S2 is navigation only");
+    ui_key(0, 30); ui_key(SKY_KEY_RIGHT, 80);
+    CHECK(worker.out.calibration == 1u && bench.calibration_seen == 1u &&
+          !pwm_pm && steer_us == SKY_SERVO_CENTER_US, "CPU2 forwards one sensor calibration per press");
+    ui_key(0, 30); ui_key(8, 40); ui_key(0, 30); ui_key(1, 100);
+    CHECK(bench.menu.page == UI_MENU && bench.menu.selected == 2 && !pwm_pm, "wrap to drive");
+    ui_key(0, 30); ui_key(4, 100);
+    CHECK(bench.menu.page == UI_DRIVE && steer_us == SKY_SERVO_CENTER_US, "enter does not steer");
+    sky_panel_stamp_t old = { .generation = bench.menu.generation - 1u, .time_us = now_us };
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &old);
+    ui_key(0, 30); ui_key(1, 50);
+    CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "no fresh display ack");
+    sky_panel_stamp_t ack = { .generation = bench.menu.generation, .time_us = now_us };
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+    ui_key(1, 50);
+    CHECK(bench.app == SKY_APP_STANDBY, "held key after display recovery");
+    ui_key(0, 30); ui_key(2, 70);
+    CHECK(steer_us < SKY_SERVO_CENTER_US, "manual steering only in drive page");
+    ui_key(0, 60); ui_key(1, 50);
+    CHECK(bench.app == SKY_APP_RUN, "separate S2 starts");
+    ui_key(0, 30); ui_key(4, 60);
+    CHECK(bench.app != SKY_APP_RUN && !pwm_pm && steer_us == SKY_SERVO_CENTER_US,
+          "running S4 stops without steering");
+    ui_key(0, 30); ui_key(8, 40);
+    CHECK(bench.menu.page == UI_MENU, "back");
+    ui_key(0, 30);
+}
+
+static void test_core_services(void)
+{
+    /* GPS runs twice per button period. Re-reading a snapshot must not count as another key sample. */
+    boot(0u, 1u);
+    sky_menu_enable(&bench);
+    ui_key(0, 40);
+    for (unsigned i = 0; i < 12; ++i)
+    {
+        sky_worker_gps(&worker, now_us + 500u);
+        sky_worker_services(&worker, now_us + 500u);
+        ui_key(SKY_KEY_DRIVE, 1);
+    }
+    CHECK(worker.menu.page == UI_CAMERA, "menu debounces unique CPU0 samples only");
+    ui_key(SKY_KEY_DRIVE, 12);
+    CHECK(bench.menu.page == UI_SENSORS, "menu state returned to CPU0");
+    ui_key(0, 60);
+    sky_panel_data_t panel;
+    CHECK(sky_panel_read(&g_sky_shared.panel, &panel) && panel.page == UI_SENSORS &&
+          panel.generation == bench.menu.generation, "CPU1 receives CPU2 menu generation");
+
+    boot(0u, 1u);
+    uint32_t base = UINT32_MAX - 900000u;
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        sky_meter_t m = { .start = base };
+        sky_meter_add(&m, i, base, base + 100000u * (i + 1u), 1);
+        sky_meter_add(&m, i, base + 100000u * (i + 1u), base + 1000000u, 0);
+    }
+    sample_ms(1300, 0);
+    CHECK(strstr(uart_text, "cpu0_pm=100 peak0_us=100000") &&
+          strstr(uart_text, "cpu1_pm=200 peak1_us=200000") &&
+          strstr(uart_text, "cpu2_pm=300 peak2_us=300000"), "three load windows across wrap");
+    uart_len = 0;
+    sample_ms(2500, 0);
+    CHECK(strstr(uart_text, "cpu0_pm=NA cpu1_pm=NA cpu2_pm=NA"), "expired CPU samples");
+    for (unsigned i = 0; i < 1300; ++i)
+    {
+        now_us += 500u;
+        sky_worker_gps(&worker, now_us);
+    }
+    CHECK(strstr(uart_text, " cpu0_link=STALE"), "CPU2 reports a frozen CPU0 independently");
+
+    boot(0, 1);
+    sky_menu_enable(&bench);
+    worker.menu.page = worker.out.page = UI_DRIVE;
+    sky_panel_stamp_t ack = { .generation = 1, .time_us = now_us };
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+    ui_key(0, 60); ui_key(1, 50);
+    CHECK(bench.app == SKY_APP_RUN, "fresh drive page authorizes a local press");
+    s2 = 0;
+    for (unsigned i = 0; i < 50; ++i)
+    {
+        now_us += 1000u;
+        sky_bench_poll(&bench, now_us);
+    }
+    CHECK(!bench.aux_fresh && bench.gps.state == SKY_GPS_STALE &&
+          bench.app != SKY_APP_RUN && !pwm_pm, "CPU2 stall revokes menu drive and GPS");
+    ui_key(1, 60);
+    CHECK(bench.app != SKY_APP_RUN && !pwm_pm, "held S2 after CPU2 recovery cannot restart");
+}
+
+static void test_front_serial(void)
+{
+    boot(0u, 1u);
+    sample_ms(200u, 0u);
+#if SKY_DL1B_ENABLED
+    sky_dl1b_sample_t s = { .front = { .distance_mm = 1234u, .valid = 1u,
+        .t_capture_us = now_us }, .status = DL1B_OK };
+    sky_front_latest_publish(&g_sky_shared.front_latest, &s);
+    sample_ms(500u, 0u);
+    CHECK(strstr(uart_text, "tof=OK front_mm=1234") &&
+          strstr(uart_text, "tof=STALE front_mm=NA"), "range and stale range on UART");
+    s.status = DL1B_BUS;
+    s.front.valid = 0;
+    sky_front_latest_publish(&g_sky_shared.front_latest, &s);
+    sample_ms(300u, 0u);
+    CHECK(strstr(uart_text, "tof=BUS front_mm=NA"), "no cached range on disconnect");
+#else
+    CHECK(strstr(uart_text, "tof=OFF front_mm=NA"), "disabled ranging");
+#endif
+}
+
 static void test_serial(void)
 {
     uart_room = 3u; /* 模拟每次只能接收少量字节 */
     boot(0u, 1u);
     /* 人为限速到 3 字节/ms，先等上电行发完，再留 20 ms 给待机行开头。 */
-    sample_ms((bench.debug.length + uart_room - 1u) / uart_room + 20u, 0u);
+    sample_ms((worker.debug.length + uart_room - 1u) / uart_room + 20u, 0u);
     sample_ms(20u, 1u);
     sample_ms(590u, 0u); /* 启动反馈超时前，允许待机、缓升和恒定占空比行依次发送 */
     CHECK(strstr(uart_text, "app=STANDBY motor=IDLE en=0") != NULL, "standby UART line");
@@ -440,7 +572,7 @@ static void test_serial(void)
     sample_ms(20u, 0u);
     sample_ms(20u, 1u);
     sample_ms(500u, 0u);
-    CHECK(pwm_pm == 60u && bench.debug.dropped && uart_calls == 541u, "bounded UART work per poll");
+    CHECK(pwm_pm == 60u && worker.debug.dropped && uart_calls == 541u, "bounded UART work per poll");
     sample_ms(20u, 1u);
     sample_ms(10u, 0u);
     CHECK(!pwm_pm && bench.control_cycles == 57u, "blocked UART cannot delay stopping");
@@ -451,7 +583,7 @@ static void test_serial(void)
     boot(0u, 1u);
     sample_ms(20u, 0u);
     sample_ms(20u, 1u);
-    CHECK(!bench.debug.ready && !uart_calls && pwm_pm == 1u, "UART failure isolated");
+    CHECK(!worker.debug.ready && !uart_calls && pwm_pm == 1u, "UART failure isolated");
     uart_ok = 1u;
 }
 
@@ -1746,6 +1878,9 @@ int main(void)
     test_skipped_ticks();
     test_app_and_gate();
     test_timeout_recovery();
+    test_front_serial();
+    test_menu();
+    test_core_services();
     test_serial();
     test_feedback_measurements();
     test_feedback_serial_and_s2();
@@ -1790,7 +1925,7 @@ int main(void)
           bench.gate.fault == SKY_FAULT_PWM_INIT,
           "failed PWM init inhibits start");
     printf("  UART bytes: longest control record %u, longest NAV record %u\n", max_line, max_nav);
-    CHECK(max_line < sizeof(bench.debug.line) && max_nav < sizeof(bench.debug.line),
+    CHECK(max_line < sizeof(worker.debug.line) && max_nav < sizeof(worker.debug.line),
           "both records fit the line buffer");
     /* 主记录 10 Hz 加导航记录 2 Hz 的总字节数须低于 115200 8N1 的每秒额度。 */
     CHECK(max_line * 10u + max_nav * 2u < 11520u,

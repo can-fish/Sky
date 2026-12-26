@@ -69,6 +69,16 @@ typedef struct {
     uint8_t  quality;           /* 0..100 */
 } sky_front_range_t;
 
+typedef enum {
+    DL1B_WAIT, DL1B_OK, DL1B_BUS, DL1B_ID, DL1B_BOOT, DL1B_TIMEOUT, DL1B_RANGE
+} sky_dl1b_status_t;
+
+typedef struct {
+    sky_front_range_t front;
+    sky_dl1b_status_t status;
+    uint8_t raw_status;
+} sky_dl1b_sample_t;
+
 /* ---------- 融合状态（CPU2 → CPU0 最新快照，200 Hz 传播） ---------- */
 typedef struct {
     uint32_t seq;               /* 发布序号，每次传播 +1 */

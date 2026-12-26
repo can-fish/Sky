@@ -45,7 +45,7 @@
 #elif SKY_COURSE_REPLAY == 2
 #include "code/app/sky_ground_replay.h"
 #elif !SKY_COURSE_REPLAY
-#include "code/app/sky_bench.h"
+#include "code/app/sky_workers.h"
 #endif
 #include "code/services/sky_time.h"
 
@@ -128,7 +128,11 @@ void core0_main(void)
         sky_course_replay_poll(&g_course_replay, sky_time_us());
     }
 #else
+    sky_store_release(&g_sky_links.clock_initialized, 1u);
     sky_bench_init(&g_bench);
+#if SKY_TFT_ENABLED
+    sky_menu_enable(&g_bench);
+#endif
 #if SKY_GROUND_RUN
     const sky_ground_run_config_t ground = {
         .cruise_rpm = SKY_GROUND_CRUISE_RPM,
@@ -140,9 +144,15 @@ void core0_main(void)
     };
     sky_bench_enable_ground_run(&g_bench, &ground);
 #endif
+    sky_meter_t meter = { .start = sky_time_us() };
     while (1)
     {
-        sky_bench_poll(&g_bench, sky_time_us());
+        uint32_t t = sky_time_us();
+        uint32_t seq = g_bench.report_seq;
+        uint8_t spi = g_bench.imu.device.pending;
+        sky_bench_poll(&g_bench, t);
+        sky_meter_add(&meter, 0, t, sky_time_us(),
+                      spi || g_bench.imu.device.pending || seq != g_bench.report_seq);
     }
 #endif
 }

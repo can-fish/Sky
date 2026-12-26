@@ -1,4 +1,4 @@
-#include "code/app/sky_bench.h"
+#include "code/app/sky_workers.h"
 #include "code/bsp/sky_key.h"
 #include "code/common/sky_shared.h"
 #include "code/services/sky_log.h"
@@ -11,10 +11,93 @@
 
 static void report(sky_bench_t *bench, uint32_t now_us)
 {
-    sky_debug_poll(&bench->debug, now_us, bench->app, &bench->gate, &bench->motor,
-                   &bench->feedback, &bench->servo, &bench->speed, &bench->angle,
-                   &bench->imu, &bench->attitude, &bench->gps, &bench->heading,
-                   &bench->heading_ctrl, &bench->waypoint, bench->keys, bench->missed_samples);
+    ++bench->report_seq;
+    bench->report_us = now_us;
+    sky_telemetry_publish(&g_sky_links.telemetry, bench);
+}
+
+/* Latest CPU2 fix keeps its original measurement timestamp, including on repeated reads. */
+static uint8_t read_aux(sky_bench_t *b, uint32_t now)
+{
+    sky_aux_data_t a;
+    uint8_t previous = b->aux_fresh;
+    /* Consume a publication only once. A stopped producer must stay stale
+       even when the 32-bit STM microsecond counter wraps. */
+    int have = (sky_load_acquire(&g_sky_links.aux.middle) & SKY_SNAPSHOT_NEW) &&
+               sky_aux_read(&g_sky_links.aux, &a);
+    if (have)
+    {
+        b->aux_us = a.time_us;
+        /* CPU2 can publish while CPU0 is sampling inputs. */
+        b->aux_fresh = sky_fresh_ms(now, b->aux_us, SKY_AGE_CONTROL_MS) ||
+                       sky_age_us(b->aux_us, now) < 1000u;
+    }
+    else if (!sky_fresh_ms(now, b->aux_us, SKY_AGE_CONTROL_MS)) { b->aux_fresh = 0; }
+    if (!b->aux_fresh)
+    {
+        b->gps = (sky_gps_t){ .state = SKY_GPS_STALE, .seq = b->gps.seq };
+        return 0;
+    }
+    if (!have) { return 0; }
+    b->gps = a.gps;
+    if (!b->menu.enabled) { return 0; }
+    uint8_t calibrate = previous && a.calibration != b->calibration_seen &&
+                        b->menu.page == UI_SENSORS && a.page == UI_SENSORS;
+    b->calibration_seen = a.calibration;
+    if (!previous || b->menu.generation != a.generation)
+    {
+        b->menu.armed = b->menu.count = b->menu.manual = 0;
+        b->steer_keys = (sky_steer_keys_t){0};
+        if (b->app != SKY_APP_RUN) { b->press_pending = 0; }
+    }
+    b->menu.generation = a.generation;
+    b->menu.page = a.page;
+    b->menu.selected = a.selected;
+    return calibrate;
+}
+
+/* CPU0 never accepts a remote start. Verify live keys and CPU1 screen ack locally. */
+static void drive_keys(sky_bench_t *b, uint32_t now, uint8_t missed, uint8_t *steer)
+{
+    sky_menu_t *m = &b->menu;
+    uint8_t keys = b->keys;
+    *steer = 0;
+    if (b->app == SKY_APP_RUN)
+    {
+        m->running = 1;
+        m->armed = m->manual = m->count = 0;
+        if (!keys) { m->start_held = 0; }
+        if (!b->aux_fresh || m->page != UI_DRIVE ||
+            (keys && (!m->start_held || keys != SKY_KEY_DRIVE))) { b->press_pending = 1; }
+        return;
+    }
+    if (m->running)
+    {
+        m->running = m->start_held = m->armed = m->count = b->press_pending = 0;
+    }
+    sky_panel_stamp_t ack;
+    if (!b->aux_fresh || missed || m->page != UI_DRIVE || (keys & (keys - 1u)) ||
+        !sky_panel_ack_read(&g_sky_shared.panel_ack, &ack) ||
+        ack.generation != m->generation || sky_age_us(now, ack.time_us) >= 500000u)
+    {
+        b->press_pending = m->manual = m->armed = m->count = 0;
+        return;
+    }
+    if (b->press_pending && keys && keys != SKY_KEY_DRIVE) { b->press_pending = 0; }
+    if (keys != m->manual) { m->manual = 0; }
+    if (keys != m->candidate) { m->candidate = keys; m->count = 0; }
+    if (m->count < DEBOUNCE_SAMPLES && ++m->count == DEBOUNCE_SAMPLES)
+    {
+        if (!keys) { m->armed = 1; }
+        else if (m->armed)
+        {
+            m->armed = 0;
+            if (keys == SKY_KEY_DRIVE) { b->press_pending = m->start_held = 1; }
+            else if (!b->ground_enabled && (keys == SKY_KEY_LEFT || keys == SKY_KEY_RIGHT))
+            { m->manual = keys; }
+        }
+    }
+    *steer = m->manual;
 }
 
 static void enter_fault(sky_bench_t *bench, uint32_t now_us)
@@ -71,9 +154,8 @@ void sky_bench_init(sky_bench_t *bench)
 #if SKY_Z129_MODE != SKY_Z129_OFF
     sky_steer_angle_init(&bench->angle);
 #endif
-    sky_debug_init(&bench->debug);
     sky_imu_init(&bench->imu, sky_time_us());
-    sky_gps_init(&bench->gps, sky_time_us());
+    read_aux(bench, sky_time_us());
     uint32_t now_us = sky_time_us();
     sky_waypoint_init(&bench->waypoint, now_us);
     sync_navigation(bench);
@@ -262,8 +344,6 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     uint32_t periods = sky_periodic_take(&bench->sample_base_us, now_us, SAMPLE_US);
     if (periods == 0u)
     {
-        /* 节拍之间也检查 GPS。115200 8N1 每 0.5 ms 最多到达约 6 字节。 */
-        sky_gps_poll(&bench->gps, now_us);
         return;
     }
 
@@ -290,7 +370,19 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     bench->keys = sky_key_read();
     uint8_t s2 = (bench->keys & SKY_KEY_DRIVE) != 0u;
     uint8_t steering = bench->keys & (SKY_KEY_LEFT | SKY_KEY_RIGHT);
-    bench->press_pending |= sample_button(s2, &bench->key_armed, &bench->stable_samples);
+    uint8_t calibrate = 0u;
+    calibrate = read_aux(bench, now_us);
+    if (bench->menu.enabled)
+    {
+        drive_keys(bench, now_us, periods > 1u, &steering);
+        s2 = bench->menu.page == UI_DRIVE && s2;
+    }
+    else
+    {
+        bench->press_pending |= sample_button(s2, &bench->key_armed, &bench->stable_samples);
+        calibrate = sample_button((bench->keys & SKY_KEY_CALIBRATE) != 0u,
+                                  &bench->cal_armed, &bench->cal_samples);
+    }
     if (periods > 1u || bench->gate.fault != SKY_FAULT_NONE || bench->app == SKY_APP_FINISHED)
     {
         bench->steer_keys = (sky_steer_keys_t){0};
@@ -300,8 +392,6 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
         sample_steering(&bench->steer_keys, steering);
     }
 
-    uint8_t calibrate = sample_button((bench->keys & SKY_KEY_CALIBRATE) != 0u,
-                                      &bench->cal_armed, &bench->cal_samples);
     uint8_t allowed = periods == 1u && bench->app == SKY_APP_STANDBY &&
                       bench->motor.state == SKY_BLDC_IDLE && !s2 && !bench->press_pending &&
                       !steering && bench->servo.ready && bench->servo.pulse_us == SKY_SERVO_CENTER_US;
@@ -314,7 +404,6 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     sky_imu_update(&bench->imu, SKY_IMU_ENABLED && calibrate, can_align);
     /* 先更新同拍观测，避免控制器在姿态失效时多用一次旧航向。 */
     sky_attitude_update(&bench->attitude, &bench->imu, now_us, can_align);
-    sky_gps_poll(&bench->gps, now_us);
     /* 将当前驱动配置的预期转向视为车轮前行。无测速的手推试验按车头朝前处理。 */
     sky_motor_direction_t forward = SKY_SPEED_EXPECT_REVERSE ? SKY_DIR_REVERSE : SKY_DIR_FORWARD;
     uint8_t allow_course = bench->imu.cal != SKY_IMU_CAL_BUSY && bench->gate.fault != SKY_FAULT_DIRECTION &&

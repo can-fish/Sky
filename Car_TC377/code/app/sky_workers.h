@@ -1,0 +1,45 @@
+#ifndef SKY_WORKERS_H
+#define SKY_WORKERS_H
+#include "code/app/sky_bench.h"
+#include "code/common/sky_snapshot.h"
+#include "code/services/sky_debug.h"
+
+/* Noncached single-writer channels. No CPU2 command can start the motor. */
+typedef struct {
+    sky_gps_t gps;
+    uint32_t time_us, generation, calibration;
+    uint8_t page, selected;
+} sky_aux_data_t;
+SKY_SNAPSHOT_DEFINE(sky_aux, sky_aux_data_t)       /* CPU2 -> CPU0 */
+SKY_SNAPSHOT_DEFINE(sky_telemetry, sky_bench_t)   /* CPU0 -> CPU2, read-only copy */
+
+typedef struct {
+    uint32_t time_us, peak_us;
+    uint16_t busy_pm;
+} sky_load_sample_t;
+SKY_SNAPSHOT_DEFINE(sky_util, sky_load_sample_t)
+typedef struct {
+    sky_aux_t aux;
+    sky_telemetry_t telemetry;
+    sky_util_t load[3]; /* one writer per core, CPU2 reads */
+    volatile uint32_t clock_initialized;
+} sky_links_t;
+extern sky_links_t g_sky_links;
+
+typedef struct {
+    uint32_t start, busy, peak;
+} sky_meter_t;
+void sky_meter_add(sky_meter_t *meter, unsigned core, uint32_t begin, uint32_t end, uint8_t work);
+
+typedef struct {
+    sky_debug_t debug;
+    sky_bench_t view;
+    sky_menu_t menu;
+    sky_aux_data_t out;
+    uint32_t last_seq, last_missed;
+} sky_worker_t;
+void sky_worker_init(sky_worker_t *w, uint32_t now);
+void sky_worker_gps(sky_worker_t *w, uint32_t now);
+void sky_worker_services(sky_worker_t *w, uint32_t now);
+void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed);
+#endif

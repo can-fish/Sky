@@ -1,4 +1,7 @@
+#include "code/app/sky_workers.h"
 #include "code/services/sky_debug.h"
+#include "code/common/sky_shared.h"
+#include "code/bsp/sky_dl1b.h"
 #include "code/bsp/sky_uart.h"
 #include "code/services/sky_periodic.h"
 #include "code/services/sky_time.h"
@@ -66,6 +69,25 @@ static void number(sky_debug_t *d, uint32_t value)
         value /= 10u;
     } while (value);
     append(d, &digits[pos]);
+}
+
+static void report_front(sky_debug_t *d, uint32_t now)
+{
+#if SKY_DL1B_ENABLED
+    static const char *const names[] = {"WAIT","OK","BUS","ID","BOOT","TIMEOUT","RANGE"};
+    sky_dl1b_sample_t s = { .status = DL1B_WAIT };
+    sky_front_latest_read(&g_sky_shared.front_latest, &s);
+    uint32_t age = now - s.front.t_capture_us;
+    uint8_t stale = (s.status == DL1B_OK || s.status == DL1B_RANGE) && age > SKY_DL1B_MAX_AGE_US;
+    append(d, " tof=");
+    append(d, stale ? "STALE" : NAME(names, s.status));
+    append(d, " front_mm=");
+    if (s.front.valid && !stale && s.status == DL1B_OK) { number(d, s.front.distance_mm); }
+    else { append(d, "NA"); }
+#else
+    (void)now;
+    append(d, " tof=OFF front_mm=NA");
+#endif
 }
 
 static void signed_number(sky_debug_t *d, int32_t value)
@@ -223,6 +245,8 @@ static void report_heading_ctrl(sky_debug_t *d, const sky_heading_ctrl_t *c,
     append(d, " hreason="); append(d, NAME(hreason_names, c->reason));
 }
 
+static void report_load(sky_debug_t *d, uint32_t now_us);
+
 /* 低频导航记录。主记录保持 10 Hz 控制诊断，导航详情在此按 2 Hz 或新定位合并输出。 */
 static void report_nav(sky_debug_t *d, const sky_waypoint_t *wp, const sky_heading_t *h,
                        const sky_heading_ctrl_t *c, uint32_t now_us)
@@ -244,6 +268,23 @@ static void report_nav(sky_debug_t *d, const sky_waypoint_t *wp, const sky_headi
     append(d, " arrived="); number(d, wp->arrived);
     append(d, " nav_reason="); append(d, NAME(wp_reason_names, wp->reason));
     append(d, " gps_rx="); append(d, SKY_GPS_RX == SKY_GPS_P10_6 ? "P10.6" : "P15.7");
+    report_load(d, now_us);
+}
+
+static void report_load(sky_debug_t *d, uint32_t now_us)
+{
+    for (unsigned i = 0; i < 3u; ++i)
+    {
+        sky_load_sample_t load;
+        append(d, " cpu"); number(d, i); append(d, "_pm=");
+        if (sky_util_read(&g_sky_links.load[i], &load) &&
+            sky_fresh_ms(now_us, load.time_us, 2500u))
+        {
+            number(d, load.busy_pm);
+            append(d, " peak"); number(d, i); append(d, "_us="); number(d, load.peak_us);
+        }
+        else { append(d, "NA"); }
+    }
 }
 
 void sky_debug_init(sky_debug_t *d)
@@ -252,6 +293,30 @@ void sky_debug_init(sky_debug_t *d)
     d->ready = sky_uart_init();
     d->base_us = sky_time_us();
     d->nav_base_us = d->base_us;
+}
+
+static void flush(sky_debug_t *d)
+{
+    if (d->sent < d->length)
+    {
+        d->sent += sky_uart_try_write(d->line + d->sent, (uint16_t)(d->length - d->sent));
+    }
+}
+
+/* Never re-stamp a frozen CPU0 control record. Finish partial lines first. */
+void sky_debug_timeout(sky_debug_t *d, uint32_t now_us)
+{
+    if (!d->ready) { return; }
+    if (d->sent == d->length && sky_periodic_take(&d->nav_base_us, now_us, NAV_REPORT_US))
+    {
+        d->sent = d->length = 0;
+        append(d, "CORE t_us="); number(d, now_us);
+        append(d, " cpu0_link=STALE");
+        report_load(d, now_us);
+        d->line[d->length++] = '\r';
+        d->line[d->length++] = '\n';
+    }
+    flush(d);
 }
 
 void sky_debug_poll(sky_debug_t *d, uint32_t now_us, sky_app_state_t app,
@@ -318,7 +383,11 @@ void sky_debug_poll(sky_debug_t *d, uint32_t now_us, sky_app_state_t app,
     }
 
     /* 部分发送的行必须发完。若 FIFO 一直满，尚未发出首字节的行可以换成最新观测。 */
-    if (d->pending && (d->sent == d->length || !d->sent))
+    /* Longer records must not starve a navigation transition behind periodic
+       diagnostics. Only yield between complete lines, never during a fault. */
+    uint8_t nav_transition = d->nav_pending && wp->enabled && wp->state != d->last_nav_state &&
+                             d->sent && d->sent == d->length && gate->fault == SKY_FAULT_NONE;
+    if (d->pending && !nav_transition && (d->sent == d->length || !d->sent))
     {
         if (!d->sent && d->length) { ++d->dropped; }
         d->last_gps_speed_valid = gps->fix.speed_valid;
@@ -346,6 +415,7 @@ void sky_debug_poll(sky_debug_t *d, uint32_t now_us, sky_app_state_t app,
         append(d, " steer_clip="); number(d, gate->steer_limited);
         append(d, " miss="); number(d, missed);
         append(d, " drop="); number(d, d->dropped);
+        report_front(d, now_us);
         append(d, " keys=");
         for (unsigned bit = 0u; bit < 4u; ++bit)
         {
@@ -360,7 +430,7 @@ void sky_debug_poll(sky_debug_t *d, uint32_t now_us, sky_app_state_t app,
         d->line[d->length++] = '\r';
         d->line[d->length++] = '\n';
     }
-    /* 导航记录优先级低于主记录，只在缓冲区空闲时生成，不替换待发的主记录。 */
+    /* 保留待发的主记录。 */
     else if (d->nav_pending && d->sent == d->length)
     {
         d->nav_pending = 0u;
@@ -374,8 +444,5 @@ void sky_debug_poll(sky_debug_t *d, uint32_t now_us, sky_app_state_t app,
         d->line[d->length++] = '\n';
     }
 
-    if (d->sent < d->length)
-    {
-        d->sent += sky_uart_try_write(d->line + d->sent, (uint16_t)(d->length - d->sent));
-    }
+    flush(d);
 }

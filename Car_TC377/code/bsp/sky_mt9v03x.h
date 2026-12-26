@@ -5,7 +5,7 @@
 
 /* 0 off; 1 read chip ID on I2C; 2 configure MT9V034 and capture using FV, LV and PCLK. */
 #ifndef SKY_CAMERA_MODE
-#define SKY_CAMERA_MODE 0
+#define SKY_CAMERA_MODE 2
 #endif
 #if SKY_CAMERA_MODE < 0 || SKY_CAMERA_MODE > 2
 #error "Select camera mode 0, 1 or 2"
@@ -34,7 +34,7 @@ void sky_mt9v03x_init(void);
 #if SKY_CAMERA_MODE == 2
 /* CPU1 only. A published slot remains intact until a newer complete frame is published. */
 extern uint8_t g_sky_camera_pixels[2][SKY_CAMERA_WIDTH * SKY_CAMERA_HEIGHT + 1u];
-void sky_mt9v03x_poll(void);
+uint8_t sky_mt9v03x_poll(void);
 #endif
 
 #endif

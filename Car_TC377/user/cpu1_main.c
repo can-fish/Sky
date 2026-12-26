@@ -28,6 +28,10 @@
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
 #include "code/bsp/sky_mt9v03x.h"
+#include "code/app/sky_course_replay.h"
+#include "code/app/sky_workers.h"
+#include "code/bsp/sky_st7789.h"
+#include "Stm/Std/IfxStm.h"
 
 extern IfxCpu_syncEvent g_cpuSyncEvent;
 
@@ -44,14 +48,34 @@ void core1_main(void)
     IfxCpu_emitEvent(&g_cpuSyncEvent);
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
 
+#if !SKY_COURSE_REPLAY
+    uint32_t ticks = (uint32_t)IfxStm_getTicksFromMicroseconds(&MODULE_STM0, 1u);
+    if (!ticks) { for (;;) {} }
+    sky_meter_t meter = { .start = (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks) };
+#if SKY_TFT_ENABLED
+    uint8_t lcd = sky_lcd_init();
+    if (!lcd) { ++g_sky_lcd_errors; }
+#endif
 #if SKY_CAMERA_MODE
     sky_mt9v03x_init();
 #endif
     
     while(1)
     {
+        uint32_t t = (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks);
+        uint8_t work = 0;
 #if SKY_CAMERA_MODE == 2
-        sky_mt9v03x_poll();
+        work = sky_mt9v03x_poll();
 #endif
+#if SKY_TFT_ENABLED
+        if (lcd && !g_sky_lcd_errors)
+        {
+            work |= sky_display_poll(t);
+        }
+#endif
+        sky_meter_add(&meter, 1, t, (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks), work);
     }
+#else
+    for (;;) {}
+#endif
 }

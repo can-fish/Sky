@@ -13,7 +13,7 @@
 #include "code/estimator/sky_heading.h"
 #include "code/mission/sky_waypoint.h"
 
-/* CPU0 私有的只发诊断。一次保留一行，拥塞时合并后续状态。 */
+/* CPU2 私有的只发诊断。一次保留一行，拥塞时合并后续状态。 */
 typedef struct {
     char line[1280];
     uint16_t length;
@@ -49,6 +49,7 @@ typedef struct {
 } sky_debug_t;
 
 void sky_debug_init(sky_debug_t *debug);
+void sky_debug_timeout(sky_debug_t *debug, uint32_t now_us);
 void sky_debug_poll(sky_debug_t *debug, uint32_t now_us, sky_app_state_t app,
                     const sky_gate_t *gate, const sky_bldc_t *motor,
                     const sky_bldc_feedback_t *fb, const sky_servo_t *servo,

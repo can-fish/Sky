@@ -13,7 +13,7 @@
 #include "code/estimator/sky_heading.h"
 #include "code/mission/sky_waypoint.h"
 #include "code/mission/sky_ground_run.h"
-#include "code/services/sky_debug.h"
+#include "code/common/sky_display.h"
 
 typedef struct {
     uint8_t armed;
@@ -46,7 +46,9 @@ typedef struct {
     uint8_t nav_active;
     uint8_t nav_switch_stop;
     sky_steer_keys_t steer_keys;
-    sky_debug_t debug;
+    uint32_t report_seq, report_us, calibration_seen, aux_us;
+    uint8_t aux_fresh;
+    sky_menu_t menu;
     uint32_t sample_base_us;
     uint32_t control_base_us;
     uint32_t missed_samples;
@@ -60,6 +62,7 @@ typedef struct {
 } sky_bench_t;
 
 void sky_bench_init(sky_bench_t *bench);
+void sky_menu_enable(sky_bench_t *bench);
 void sky_bench_enable_ground_run(sky_bench_t *bench, const sky_ground_run_config_t *config);
 void sky_bench_poll(sky_bench_t *bench, uint32_t now_us);
 

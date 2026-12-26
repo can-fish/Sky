@@ -2,6 +2,7 @@
 #define CAR_CODE_COMMON_SKY_SHARED_H
 
 #include "code/common/sky_contracts.h"
+#include "code/common/sky_display.h"
 #include "code/common/sky_ground_observation.h"
 #include "code/common/sky_snapshot.h"
 #include "code/common/sky_spsc.h"
@@ -25,6 +26,9 @@ SKY_SPSC_DEFINE(sky_front_q,  sky_front_range_t, 8u)   /* 测距采集 → CPU2 
 SKY_SPSC_DEFINE(sky_ctrl_q,   sky_actuator_cmd_t, 4u)    /* 每方向独立 4 条 */
 
 SKY_SNAPSHOT_DEFINE(sky_fused, sky_fused_state_t)       /* CPU2 → CPU0 */
+SKY_SNAPSHOT_DEFINE(sky_front_latest, sky_dl1b_sample_t) /* CPU2 测距 → CPU2 诊断与菜单 */
+SKY_SNAPSHOT_DEFINE(sky_panel, sky_panel_data_t)             /* CPU2 → CPU1 */
+SKY_SNAPSHOT_DEFINE(sky_panel_ack, sky_panel_stamp_t)     /* CPU1 → CPU0 */
 SKY_SNAPSHOT_DEFINE(sky_drive, sky_drive_status_t)       /* CPU2 链路 → CPU0 */
 SKY_SNAPSHOT_DEFINE(sky_ground_obs, sky_ground_observation_t) /* CPU1 → CPU0，无翼场地观测 */
 
@@ -35,6 +39,9 @@ typedef struct {
     sky_fused_t    fused;
     sky_drive_t    drive;
     sky_ground_obs_t ground_obs;
+    sky_front_latest_t front_latest;
+    sky_panel_t panel;
+    sky_panel_ack_t panel_ack;
 } sky_shared_t;
 
 extern sky_shared_t g_sky_shared;

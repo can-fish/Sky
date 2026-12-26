@@ -47,7 +47,22 @@ endif
 all: test
 
 .PHONY: ground_run
-test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground ground_run track slalom pace race wing
+test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench display dl1b pwm_guard course route ground ground_run track slalom pace race wing
+
+.PHONY: display
+display: test_display$(EXE)
+	./test_display$(EXE)
+
+DISPLAY_SRC := test_display.c $(CAR)/code/app/sky_display.c $(CAR)/code/common/sky_shared.c
+test_display$(EXE): $(DISPLAY_SRC) $(CAR)/code/common/sky_display.h $(CAR)/code/bsp/sky_st7789.h sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $(DISPLAY_SRC)
+
+.PHONY: dl1b
+dl1b: test_dl1b$(EXE)
+	./test_dl1b$(EXE)
+
+test_dl1b$(EXE): test_dl1b.c $(CAR)/code/bsp/sky_dl1b.c $(CAR)/code/bsp/sky_dl1b.h sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_dl1b.c $(CAR)/code/bsp/sky_dl1b.c
 
 GROUND_RUN_C := $(CAR)/code/mission/sky_ground_run.c
 ground_run: test_ground_run$(EXE)
@@ -113,7 +128,7 @@ test_waypoint$(EXE): test_waypoint.c $(WP_C) $(GEO_C) $(WP_HDR) $(CAR)/code/esti
 	$(CC) $(CFLAGS) $(INC) -o $@ test_waypoint.c $(WP_C) $(GEO_C) $(HCTRL_C) -lm
 
 # 复用应用、控制、仲裁、执行器、IMU 驱动和诊断。主机替换 GPIO、PWM、TIM、SPI、UART 和时钟。
-BENCH_SRC := test_bench.c $(GPS_SRC) $(HEADING_C) $(GEO_C) $(WP_C) $(CAR)/code/app/sky_bench.c \
+BENCH_SRC := test_bench.c $(CAR)/code/app/sky_workers.c $(GPS_SRC) $(HEADING_C) $(GEO_C) $(WP_C) $(CAR)/code/app/sky_bench.c $(CAR)/code/app/sky_menu.c \
              $(CAR)/code/common/sky_shared.c $(CAR)/code/mission/sky_ground_run.c \
              $(CAR)/code/actuator/sky_bldc.c \
              $(PI_C) $(CAR)/code/control/sky_speed.c $(HCTRL_C) \
@@ -122,7 +137,7 @@ BENCH_SRC := test_bench.c $(GPS_SRC) $(HEADING_C) $(GEO_C) $(WP_C) $(CAR)/code/a
              $(CAR)/code/bsp/sky_imu660ra.c $(CAR)/code/estimator/sky_imu.c $(ATT_C) mocks/imu660ra_mock.c \
              $(CAR)/code/app/sky_app.c $(GATE_C) $(CAR)/code/services/sky_debug.c \
              $(CAR)/code/actuator/sky_bldc_feedback.c $(CAR)/code/services/sky_log.c
-BENCH_HDR := mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/actuator/sky_bldc.h \
+BENCH_HDR := $(CAR)/code/app/sky_workers.h mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/actuator/sky_bldc.h \
              mocks/imu660ra_mock.h $(CAR)/code/bsp/sky_imu660ra_init.inc $(ATT_HDR) \
              $(wildcard $(CAR)/code/control/*.h) $(WP_HDR) $(CAR)/code/estimator/sky_geo.h \
              $(CAR)/code/actuator/sky_servo.h $(CAR)/code/actuator/sky_servo_config.h \
@@ -300,6 +315,8 @@ legacy sim:
 endif
 
 clean:
+	rm -f test_display$(EXE)
+	rm -f test_dl1b$(EXE)
 	rm -f test_wing_replay$(EXE)
 	rm -f test_race_replay$(EXE)
 	rm -f test_pace_replay$(EXE)

@@ -27,6 +27,41 @@
 #include "Ifx_Types.h"
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
+#include "code/app/sky_course_replay.h"
+#include "code/bsp/sky_dl1b.h"
+
+#include "code/app/sky_workers.h"
+#include "code/common/sky_shared.h"
+#include "code/services/sky_time.h"
+#include "code/services/sky_periodic.h"
+
+#if !SKY_COURSE_REPLAY
+#if defined(__TASKING__)
+#pragma section farbss "bss_cpu2"
+#endif
+static sky_worker_t worker;
+static uint32_t gps_base;
+static uint8_t active;
+#if defined(__TASKING__)
+#pragma section farbss restore
+#endif
+
+/* Also called with SCL low during long VL53L1X transfers. Never polls I2C recursively. */
+static void service(void)
+{
+    uint32_t now = sky_time_us();
+    if (sky_periodic_take(&gps_base, now, SKY_GPS_POLL_US))
+    {
+        sky_worker_gps(&worker, now);
+        active = 1;
+    }
+    if (sky_load_acquire(&g_sky_links.telemetry.middle) & SKY_SNAPSHOT_NEW)
+    {
+        sky_worker_services(&worker, sky_time_us());
+        active = 1;
+    }
+}
+#endif
 
 extern IfxCpu_syncEvent g_cpuSyncEvent;
 
@@ -42,8 +77,33 @@ void core2_main(void)
     /* Wait for CPU sync event */
     IfxCpu_emitEvent(&g_cpuSyncEvent);
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
-    
-    while(1)
+#if !SKY_COURSE_REPLAY
+    while (!sky_load_acquire(&g_sky_links.clock_initialized)) {}
+    gps_base = sky_time_us();
+    sky_worker_init(&worker, gps_base);
+#if SKY_DL1B_ENABLED
+    uint8_t tof = sky_dl1b_port_init(service);
+    sky_dl1b_t sensor = { .since = sky_time_us() };
+#endif
+    sky_meter_t meter = { .start = sky_time_us() };
+    for (;;)
     {
+        uint32_t t = sky_time_us();
+        active = 0;
+        service();
+#if SKY_DL1B_ENABLED
+        if (tof && sky_age_us(t, sensor.last_poll) >= 5000u)
+        {
+            active = 1;
+            if (sky_dl1b_poll(&sensor, t))
+            {
+                sky_front_latest_publish(&g_sky_shared.front_latest, &sensor.sample);
+            }
+        }
+#endif
+        sky_meter_add(&meter, 2, t, sky_time_us(), active);
     }
+#else
+    for (;;) {}
+#endif
 }

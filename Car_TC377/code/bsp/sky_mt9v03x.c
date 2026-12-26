@@ -232,19 +232,19 @@ static void arm(uint32_t now)
     armed = 1u;
 }
 
-void sky_mt9v03x_poll(void)
+uint8_t sky_mt9v03x_poll(void)
 {
-    if (g_sky_camera.status < SKY_CAMERA_NO_FRAME) { return; }
+    if (g_sky_camera.status < SKY_CAMERA_NO_FRAME) { return 0; }
     uint32_t now = (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks_per_us);
     uint8_t fv = read_pin(0u);
     if (!armed)
     {
-        if (!fv) { arm(now); }
-        return;
+        if (!fv) { arm(now); return 1; }
+        return 0;
     }
     if (fv) { seen_fv = 1u; }
     uint8_t frame_end = seen_fv && !fv;
-    if (!frame_end && now - armed_us < CAMERA_TIMEOUT_US) { return; }
+    if (!frame_end && now - armed_us < CAMERA_TIMEOUT_US) { return 0; }
 
     IfxSrc_disable(&SRC_SCUERU0);
     IfxDma_disableChannelTransaction(&MODULE_DMA, DMA_CH);
@@ -267,6 +267,7 @@ void sky_mt9v03x_poll(void)
         g_sky_camera.status = frame_end ? SKY_CAMERA_BAD_FRAME : SKY_CAMERA_NO_FRAME;
     }
     armed = 0u;
+    return 1;
 }
 #endif
 

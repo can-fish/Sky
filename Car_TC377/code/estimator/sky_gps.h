@@ -7,7 +7,7 @@ typedef enum {
     SKY_GPS_OFF = 0, SKY_GPS_WAIT, SKY_GPS_NOFIX, SKY_GPS_OK, SKY_GPS_STALE, SKY_GPS_BAD, SKY_GPS_IO
 } sky_gps_state_t;
 
-/* 台架 CPU0 私有。时间戳是本机收到该 UTC 定位第一条有效语句的时刻。 */
+/* CPU2 解析，CPU0 使用快照。时间戳是收到该 UTC 定位第一条有效语句的时刻。 */
 typedef struct {
     sky_gps_fix_t fix;
     sky_gps_state_t state;
