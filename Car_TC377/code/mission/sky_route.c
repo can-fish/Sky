@@ -13,19 +13,20 @@ static int64_t norm2(int32_t x, int32_t y)
     return (int64_t)x * x + (int64_t)y * y;
 }
 
-uint8_t sky_route_init(sky_route_t *r, const sky_route_point_t *p, uint8_t n, uint8_t leg)
+static uint8_t init_route(sky_route_t *r, const sky_route_point_t *p, uint8_t n, uint8_t leg,
+                          uint8_t local)
 {
     uint8_t used = 0u;
     *r = (sky_route_t){0};
     r->fix.result = SKY_R_BAD_MAP;
-    if (!p || n < 4u || n > SKY_ROUTE_MAX_POINTS || leg > 1u || p[0].mark != SKY_R_VIA) {
+    if (!p || n < (local ? 2u : 4u) || n > SKY_ROUTE_MAX_POINTS || leg > 1u || p[0].mark != SKY_R_VIA) {
         return 0u;
     }
     for (uint8_t i = 0u; i < n; ++i) {
         if (!in_field(p[i].x_mm, p[i].y_mm)) { return 0u; }
         if (p[i].mark != SKY_R_VIA) {
             sky_route_mark_t expected = used == (leg ? 0u : 2u) ? SKY_R_FLIGHT : SKY_R_ENTRY;
-            if (used >= 3u || p[i].mark != expected) { return 0u; }
+            if (local || used >= 3u || p[i].mark != expected) { return 0u; }
             r->marks[used++] = i;
         }
         if (i) {
@@ -36,12 +37,22 @@ uint8_t sky_route_init(sky_route_t *r, const sky_route_point_t *p, uint8_t n, ui
             r->distance_mm[i] = r->distance_mm[i - 1u] + length;
         }
     }
-    if (used != 3u) { return 0u; }
+    if (!local && used != 3u) { return 0u; }
     r->points = p;
     r->count = n;
     r->leg = leg;
     r->fix.result = SKY_R_NO_POS;
     return 1u;
+}
+
+uint8_t sky_route_init(sky_route_t *r, const sky_route_point_t *p, uint8_t n, uint8_t leg)
+{
+    return init_route(r, p, n, leg, 0u);
+}
+
+uint8_t sky_route_init_local(sky_route_t *r, const sky_route_point_t *p, uint8_t n, uint8_t leg)
+{
+    return init_route(r, p, n, leg, 1u);
 }
 
 /* 只按已确认的赛程选择入口。进入项目后预告下一项，跨区后不再报本方向飞跃入口。 */
@@ -136,7 +147,7 @@ sky_route_result_t sky_route_update(sky_route_t *r, const sky_course_t *c,
     f->lateral_mm = best.lateral;
     f->valid = 1u;
     uint8_t slot = next_mark(c);
-    if (slot < 3u) {
+    if (slot < 3u && r->marks[slot] != 0u) {
         f->has_entry = 1u;
         f->entry_index = r->marks[slot];
         f->remaining_mm = (int32_t)r->distance_mm[f->entry_index] - (int32_t)best.along;

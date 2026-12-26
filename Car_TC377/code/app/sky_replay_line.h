@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-/* 两种回放共用的整数字段。只在上一行发送完毕后复用缓冲区，预留 CR LF。 */
+/* 回放共用的整数字段。只在上一行发送完毕后复用缓冲区，预留 CR LF。 */
 static inline void sky_replay_field(char *line, unsigned capacity, uint16_t *length,
                                     const char *name, int32_t value)
 {

@@ -49,6 +49,8 @@ typedef struct {
 /* 首点必须为 VIA。去程 ENTRY、ENTRY、FLIGHT，返程 FLIGHT、ENTRY、ENTRY，
  * 中间可插入 VIA。初始化失败返回 0 并清除旧进度。 */
 uint8_t sky_route_init(sky_route_t *r, const sky_route_point_t *points, uint8_t count, uint8_t leg);
+/* 项目内部短路线全部为 VIA，不伪造全场入口或飞跃标记。 */
+uint8_t sky_route_init_local(sky_route_t *r, const sky_route_point_t *points, uint8_t count, uint8_t leg);
 /* 每份新融合快照调用一次。只读赛程，不凭到达航点生成事件。拒收时 fix 清空并给出原因。 */
 sky_route_result_t sky_route_update(sky_route_t *r, const sky_course_t *course,
                                     const sky_fused_state_t *pos, uint32_t now_us);

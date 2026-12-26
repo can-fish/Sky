@@ -1,6 +1,7 @@
 # 纯逻辑模块的主机测试与假电机模拟（不依赖任何芯片库，PC 上直接跑）
 #
-#   make          协议、共享数据、PI、姿态、GPS、航向、单航点、非阻塞台架、PWM 驱动保护、路线与赛程（要求 GCC + pthread）
+#   make          协议、共享数据、PI、姿态、GPS、航向、单航点、非阻塞台架、PWM 驱动保护、路线、地面融合与跟踪（要求 GCC + pthread）
+#   make track_report   生成 V0.17 右偏起步的 CSV 和离线轨迹图（额外需要 Node.js）
 #   make legacy   另行恢复旧仲裁和测试模式源码后运行旧测试
 #   make sim      同样需要旧模块及 python + matplotlib
 #
@@ -39,10 +40,10 @@ EXE  :=
 OUT  ?= /tmp/sky_sim
 endif
 
-.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground legacy sim clean
+.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report legacy sim clean
 all: test
 
-test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground
+test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track slalom
 
 protocol:
 	$(MAKE) -C $(ROOT)/Common/test test
@@ -170,6 +171,45 @@ test_ground_replay$(EXE): test_ground_replay.c $(GROUND_REPLAY_SRC) $(GPS_HDR) $
                          $(CAR)/code/app/sky_ground_replay.h
 	$(CC) $(CFLAGS) $(INC) -o $@ test_ground_replay.c $(GROUND_REPLAY_SRC) -lm
 
+TRACK_SRC := $(CAR)/code/control/sky_track.c $(ROUTE_SRC)
+TRACK_HDR := $(CAR)/code/control/sky_track.h $(ROUTE_HDR) $(ATT_HDR) $(GPS_HDR)
+TRACK_REPLAY_SRC := $(TRACK_SRC) $(GROUND_SRC) $(ATT_C) $(HEADING_C) $(CAR)/code/app/sky_track_replay.c
+track: test_track$(EXE) test_track_replay$(EXE)
+	./test_track$(EXE)
+	./test_track_replay$(EXE)
+
+track_report: test_track_replay$(EXE) plot_track.js
+	node -e "require('node:fs').mkdirSync('out', {recursive: true})"
+	./test_track_replay$(EXE) out/V0.17_track.csv
+	node plot_track.js out/V0.17_track.csv out/V0.17_track.html
+
+test_track$(EXE): test_track.c $(TRACK_SRC) $(TRACK_HDR)
+	$(CC) $(CFLAGS) $(INC) -o $@ test_track.c $(TRACK_SRC) -lm
+
+test_track_replay$(EXE): test_track_replay.c $(TRACK_REPLAY_SRC) $(TRACK_HDR) $(CAR)/code/app/sky_track_replay.h \
+                        $(CAR)/code/app/sky_replay_line.h $(CAR)/code/bsp/sky_uart.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_track_replay.c $(TRACK_REPLAY_SRC) -lm
+
+SLALOM_SRC := $(CAR)/code/mission/sky_slalom.c
+SLALOM_HDR := $(CAR)/code/mission/sky_slalom.h $(ROUTE_HDR)
+SLALOM_REPLAY_SRC := $(SLALOM_SRC) $(TRACK_REPLAY_SRC) $(CAR)/code/app/sky_slalom_replay.c
+slalom: test_slalom$(EXE) test_slalom_replay$(EXE)
+	./test_slalom$(EXE)
+	./test_slalom_replay$(EXE)
+
+slalom_report: test_slalom_replay$(EXE) plot_slalom.js
+	node -e "require('node:fs').mkdirSync('out', {recursive: true})"
+	./test_slalom_replay$(EXE) out/V0.18_slalom.json
+	node plot_slalom.js out/V0.18_slalom.json out/V0.18_slalom.html
+
+test_slalom$(EXE): test_slalom.c $(SLALOM_SRC) $(SLALOM_HDR)
+	$(CC) $(CFLAGS) $(INC) -o $@ test_slalom.c $(SLALOM_SRC) -lm
+
+test_slalom_replay$(EXE): test_slalom_replay.c $(SLALOM_REPLAY_SRC) $(SLALOM_HDR) $(TRACK_HDR) \
+                          $(CAR)/code/app/sky_slalom_replay.h $(CAR)/code/app/sky_track_replay.h \
+                          $(CAR)/code/app/sky_replay_line.h $(CAR)/code/bsp/sky_uart.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_slalom_replay.c $(SLALOM_REPLAY_SRC) -lm
+
 ifeq ($(words $(wildcard $(PI_C) $(GATE_C) $(MODE_C))),3)
 legacy: test_speed_pi$(EXE) test_gate$(EXE) test_mode_RAMP$(EXE) \
       test_mode_STEPS$(EXE) test_mode_FIX$(EXE) test_mode_TRACK$(EXE)
@@ -204,5 +244,7 @@ legacy sim:
 endif
 
 clean:
+	rm -f test_slalom$(EXE) test_slalom_replay$(EXE)
+	rm -f test_track$(EXE) test_track_replay$(EXE)
 	rm -f test_ground$(EXE) test_ground_replay$(EXE)
 	rm -f test_shared$(EXE) test_bench$(EXE) test_speed_pi$(EXE) test_attitude$(EXE) test_gps$(EXE) test_heading$(EXE) test_heading_ctrl$(EXE) test_geo$(EXE) test_waypoint$(EXE) test_pwm_guard$(EXE) test_course$(EXE) test_route$(EXE) test_gate$(EXE) test_mode_*$(EXE) sim_motor$(EXE)
