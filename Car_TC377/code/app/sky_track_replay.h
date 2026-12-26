@@ -24,6 +24,8 @@ typedef struct {
 } sky_track_replay_t;
 
 void sky_track_replay_init(sky_track_replay_t *r, uint32_t now_us);
+/* 仅推进车模、模拟传感器和融合。离地时由滑翔模型给出速度，禁用轮速推算。 */
+void sky_track_model_step(sky_track_replay_t *r, int32_t speed_mm_s, uint8_t grounded);
 /* 共用单轨模型、模拟传感器、位置融合、路线投影和控制器，每步 5 ms。 */
 uint8_t sky_track_sim_step(sky_track_replay_t *r, int32_t target_mm_s);
 void sky_track_replay_poll(sky_track_replay_t *r, uint32_t now_us);

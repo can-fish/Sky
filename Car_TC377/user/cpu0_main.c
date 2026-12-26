@@ -28,7 +28,11 @@
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
 #include "code/app/sky_course_replay.h"
-#if SKY_COURSE_REPLAY == 5
+#if SKY_COURSE_REPLAY == 7
+#include "code/app/sky_wing_replay.h"
+#elif SKY_COURSE_REPLAY == 6
+#include "code/app/sky_race_replay.h"
+#elif SKY_COURSE_REPLAY == 5
 #include "code/app/sky_pace_replay.h"
 #elif SKY_COURSE_REPLAY == 4
 #include "code/app/sky_slalom_replay.h"
@@ -43,7 +47,11 @@
 
 IFX_ALIGN(4) IfxCpu_syncEvent g_cpuSyncEvent = 0;
 
-#if SKY_COURSE_REPLAY == 5
+#if SKY_COURSE_REPLAY == 7
+static sky_wing_replay_t g_wing_replay;
+#elif SKY_COURSE_REPLAY == 6
+static sky_race_replay_t g_race_replay;
+#elif SKY_COURSE_REPLAY == 5
 static sky_pace_replay_t g_pace_replay;
 #elif SKY_COURSE_REPLAY == 4
 static sky_slalom_replay_t g_slalom_replay;
@@ -73,7 +81,19 @@ void core0_main(void)
     IfxCpu_waitEvent(&g_cpuSyncEvent, 1);
 
     sky_time_init();
-#if SKY_COURSE_REPLAY == 5
+#if SKY_COURSE_REPLAY == 7
+    sky_wing_replay_init(&g_wing_replay, sky_pace_demo, &sky_wing_demo, sky_time_us());
+    while (1)
+    {
+        sky_wing_replay_poll(&g_wing_replay, sky_time_us());
+    }
+#elif SKY_COURSE_REPLAY == 6
+    sky_race_replay_init(&g_race_replay, sky_pace_demo, sky_time_us());
+    while (1)
+    {
+        sky_race_replay_poll(&g_race_replay, sky_time_us());
+    }
+#elif SKY_COURSE_REPLAY == 5
     sky_pace_replay_init(&g_pace_replay, sky_pace_demo, sky_time_us());
     while (1)
     {

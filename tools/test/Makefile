@@ -3,6 +3,8 @@
 #   make          协议、共享数据、PI、姿态、GPS、航向、单航点、非阻塞台架、PWM 驱动保护、路线、地面融合与跟踪（要求 GCC + pthread）
 #   make track_report   生成 V0.17 右偏起步的 CSV 和离线轨迹图（额外需要 Node.js）
 #   make pace_report    生成 V0.19 越野调速 CSV 和离线曲线（额外需要 Node.js）
+#   make race_report    生成 V0.20 全赛程 CSV 和离线报告（额外需要 Node.js）
+#   make wing_report    生成 V0.21 翼面及舵机响应 CSV 和离线报告（额外需要 Node.js）
 #   make legacy   另行恢复旧仲裁和测试模式源码后运行旧测试
 #   make sim      同样需要旧模块及 python + matplotlib
 #
@@ -41,10 +43,10 @@ EXE  :=
 OUT  ?= /tmp/sky_sim
 endif
 
-.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report pace pace_report legacy sim clean
+.PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report pace pace_report race race_report wing wing_report legacy sim clean
 all: test
 
-test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track slalom pace
+test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track slalom pace race wing
 
 protocol:
 	$(MAKE) -C $(ROOT)/Common/test test
@@ -227,6 +229,34 @@ pace_report: test_pace_replay$(EXE) plot_pace.js
 test_pace_replay$(EXE): test_pace_replay.c test_pace.c $(PACE_SRC) $(PACE_HDR) sky_test.h
 	$(CC) $(CFLAGS) $(INC) -o $@ test_pace_replay.c test_pace.c $(PACE_SRC) -lm
 
+RACE_SRC := $(PACE_SRC) $(CAR)/code/mission/sky_dispatch.c $(CAR)/code/app/sky_race_replay.c
+RACE_HDR := $(PACE_HDR) $(CAR)/code/mission/sky_dispatch.h $(CAR)/code/app/sky_race_replay.h
+
+race: test_race_replay$(EXE)
+	./test_race_replay$(EXE)
+
+race_report: test_race_replay$(EXE) plot_race.js
+	node -e "require('node:fs').mkdirSync('out', {recursive: true})"
+	./test_race_replay$(EXE) out/V0.20_race.csv
+	node plot_race.js out/V0.20_race.csv out/V0.20_race.html
+
+test_race_replay$(EXE): test_race_replay.c test_dispatch.c $(RACE_SRC) $(RACE_HDR) sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_race_replay.c test_dispatch.c $(RACE_SRC) -lm
+
+WING_SRC := $(RACE_SRC) $(CAR)/code/control/sky_wing.c $(CAR)/code/app/sky_wing_replay.c
+WING_HDR := $(RACE_HDR) $(CAR)/code/control/sky_wing.h $(CAR)/code/app/sky_wing_replay.h
+
+wing: test_wing_replay$(EXE)
+	./test_wing_replay$(EXE)
+
+wing_report: test_wing_replay$(EXE) plot_wing.js
+	node -e "require('node:fs').mkdirSync('out', {recursive: true})"
+	./test_wing_replay$(EXE) out/V0.21_wing.csv
+	node plot_wing.js out/V0.21_wing.csv out/V0.21_wing.html
+
+test_wing_replay$(EXE): test_wing_replay.c test_wing.c $(WING_SRC) $(WING_HDR) sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ test_wing_replay.c test_wing.c $(WING_SRC) -lm
+
 ifeq ($(words $(wildcard $(PI_C) $(GATE_C) $(MODE_C))),3)
 legacy: test_speed_pi$(EXE) test_gate$(EXE) test_mode_RAMP$(EXE) \
       test_mode_STEPS$(EXE) test_mode_FIX$(EXE) test_mode_TRACK$(EXE)
@@ -261,6 +291,8 @@ legacy sim:
 endif
 
 clean:
+	rm -f test_wing_replay$(EXE)
+	rm -f test_race_replay$(EXE)
 	rm -f test_pace_replay$(EXE)
 	rm -f test_slalom$(EXE) test_slalom_replay$(EXE)
 	rm -f test_track$(EXE) test_track_replay$(EXE)

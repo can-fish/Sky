@@ -29,10 +29,15 @@ static void stop(sky_pace_replay_t *r)
 }
 
 /* 每方向独立的东向局部场地。只在锥桶段嵌入 V0.18 路点，调速器看不到顺序表。 */
-static uint8_t leg_init(sky_pace_replay_t *r)
+uint8_t sky_pace_layout(sky_pace_replay_t *r, int32_t origin_x, int32_t lane_y,
+                        int8_t direction, int32_t end_mm)
 {
     sky_track_replay_t *s = &r->sim;
     uint8_t leg = s->course.leg, n = 0u;
+    if ((direction != 1 && direction != -1) || leg > 1u) { return 0u; }
+    r->origin_x = origin_x;
+    r->lane_y = lane_y;
+    r->direction = direction;
     r->path[n++] = (sky_route_point_t){0, 0, SKY_R_VIA};
     if (leg) { r->path[n++] = (sky_route_point_t){1000, 0, SKY_R_FLIGHT}; }
     int32_t x = 10000;
@@ -53,7 +58,19 @@ static uint8_t leg_init(sky_pace_replay_t *r)
         r->exit[i] = x;
         x += 12000;
     }
-    r->path[n++] = (sky_route_point_t){x, 0, leg ? SKY_R_VIA : SKY_R_FLIGHT};
+    if (end_mm && end_mm <= r->exit[1]) { return 0u; }
+    r->path[n++] = (sky_route_point_t){end_mm ? end_mm : x, 0, leg ? SKY_R_VIA : SKY_R_FLIGHT};
+    for (unsigned i = 0; i < n; ++i) {
+        r->path[i].x_mm = origin_x + direction * r->path[i].x_mm;
+        r->path[i].y_mm = lane_y + direction * r->path[i].y_mm;
+    }
+    memset(&r->pace, 0, sizeof(r->pace));
+    return sky_route_init(&s->route, r->path, n, leg);
+}
+
+static uint8_t leg_init(sky_pace_replay_t *r)
+{
+    sky_track_replay_t *s = &r->sim;
     s->heading = (sky_heading_t){0};
     memset(&s->attitude, 0, sizeof(s->attitude));
     memset(&s->gps, 0, sizeof(s->gps));
@@ -64,8 +81,7 @@ static uint8_t leg_init(sky_pace_replay_t *r)
     s->y_mm = s->wheel_rad = 0.0f;
     s->yaw_rad = 1.57079633f;
     s->speed_mm_s = SKY_PACE_CRUISE_MM_S;
-    memset(&r->pace, 0, sizeof(r->pace));
-    return sky_ground_init(&s->ground, 0, 0) && sky_route_init(&s->route, r->path, n, leg);
+    return sky_ground_init(&s->ground, 0, 0) && sky_pace_layout(r, 0, 0, 1, 0);
 }
 
 void sky_pace_replay_init(sky_pace_replay_t *r, const uint8_t order[4], uint32_t now_us)
@@ -86,16 +102,19 @@ void sky_pace_replay_init(sky_pace_replay_t *r, const uint8_t order[4], uint32_t
 static uint8_t boundaries(sky_pace_replay_t *r, unsigned slot, uint8_t e)
 {
     sky_track_replay_t *s = &r->sim;
-    float x = s->x_mm - r->entry[slot];
+    float along = (s->x_mm - r->origin_x) * r->direction;
+    float x = along - r->entry[slot];
     if (s->course.phase == SKY_C_CRUISE && x >= 0.0f && !event(r, SKY_E_ENTER, e)) { return 0u; }
     if (e == SKY_ELEMENT_CONES) {
-        sky_pose_t pose = { x, s->y_mm, s->yaw_rad };
+        sky_pose_t pose = { x, (s->y_mm - r->lane_y) * r->direction,
+                            s->yaw_rad - (r->direction < 0 ? 3.14159265f : 0.0f) };
         if (sky_slalom_check(&r->check, &sky_slalom_demo, &r->plan, pose) != SKY_SLALOM_OK ||
             (r->check.passed != s->course.passed && !event(r, SKY_E_GAP, e))) { return 0u; }
     }
     /* 直行出区，额外 400 mm 让车尾、翼尖通过。 */
-    if (s->x_mm < r->exit[slot] + 400.0f) { return 1u; }
-    return fabsf(s->y_mm) < 150.0f && sinf(s->yaw_rad) > 0.995f && event(r, SKY_E_EXIT, e);
+    if (along < r->exit[slot] + 400.0f) { return 1u; }
+    return fabsf(s->y_mm - r->lane_y) < 150.0f && sinf(s->yaw_rad) * r->direction > 0.995f &&
+           event(r, SKY_E_EXIT, e);
 }
 
 static uint8_t next_leg(sky_pace_replay_t *r)
@@ -114,24 +133,32 @@ static uint8_t next_leg(sky_pace_replay_t *r)
            event(r, SKY_E_ALIGN, 0u) && event(r, SKY_E_BYPASS, 0u) && leg_init(r);
 }
 
-static uint8_t step(sky_pace_replay_t *r)
+uint8_t sky_pace_scene_step(sky_pace_replay_t *r)
 {
     sky_track_replay_t *s = &r->sim;
-    int32_t target = s->index < 400u ? SKY_PACE_CRUISE_MM_S : r->pace.ref.v_mm_s;
-    if (++r->ticks > 20000u || !sky_track_sim_step(s, target) || s->done) { return 0u; }
-    if (s->index < 400u) { return 1u; }
     unsigned slot = s->course.count - 2u * s->course.leg;
     if (slot < 2u && !boundaries(r, slot, r->order[s->course.count])) { return 0u; }
     if (s->index % 4u) { return 1u; }
 
     slot = s->course.count - 2u * s->course.leg;
     uint8_t visible = slot < 2u && s->course.phase == SKY_C_CRUISE &&
-                      s->x_mm >= r->entry[slot] - 7000.0f;
+                      (s->x_mm - r->origin_x) * r->direction >= r->entry[slot] - 7000.0f;
     r->vision = (sky_vision_obs_t){ .seq = r->vision.seq + 1u, .t_capture_us = s->sample_us,
         .valid = visible, .quality = visible ? 90u : 0u,
         .element = visible ? r->order[s->course.count] : SKY_ELEMENT_NONE };
     sky_pace_update(&r->pace, &s->course, &s->route, &s->ground.fused, &r->vision, s->sample_us);
-    if (r->pace.phase == SKY_PACE_STOP) { return 0u; }
+    return r->pace.phase != SKY_PACE_STOP;
+}
+
+static uint8_t step(sky_pace_replay_t *r)
+{
+    sky_track_replay_t *s = &r->sim;
+    int32_t target = s->index < 400u ? SKY_PACE_CRUISE_MM_S : r->pace.ref.v_mm_s;
+    if (++r->ticks > 20000u || !sky_track_sim_step(s, target) || s->done) { return 0u; }
+    if (s->index < 400u) { return 1u; }
+    if (!sky_pace_scene_step(r)) { return 0u; }
+    if (s->index % 4u) { return 1u; }
+    unsigned slot = s->course.count - 2u * s->course.leg;
     if (slot == 2u && s->x_mm >= r->exit[1] + 6000.0f) {
         return r->pace.phase == SKY_PACE_CRUISE && s->speed_mm_s == SKY_PACE_CRUISE_MM_S && next_leg(r);
     }

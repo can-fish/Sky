@@ -59,7 +59,9 @@ sky_track_status_t sky_track_update(sky_track_t *ctrl, const sky_route_t *r,
                                     uint32_t now_us)
 {
     const uint8_t required = SKY_VALID_POS | SKY_VALID_HEADING | SKY_VALID_SPEED;
-    if (!c || (c->phase != SKY_C_CRUISE && c->phase != SKY_C_ELEMENT)) {
+    if (!c || (c->phase != SKY_C_CRUISE && c->phase != SKY_C_ELEMENT &&
+        c->phase != SKY_C_APPROACH && c->phase != SKY_C_RUNUP && c->phase != SKY_C_RECOVER &&
+        c->phase != SKY_C_TURN && c->phase != SKY_C_ALIGN)) {
         return cancel(ctrl, SKY_TRACK_INACTIVE);
     }
     if (!p || (p->valid_mask & required) != required || p->v_mm_s <= 0 ||

@@ -3,11 +3,12 @@
 
 #include "code/mission/sky_route.h"
 
-/* 0 保留 V0.13 台架。1 赛程与路线，2 地面融合，3 路径跟踪，4 锥桶穿隙，5 越野调速。 */
+/* 0 保留 V0.13 台架。1 赛程与路线，2 地面融合，3 路径跟踪，4 锥桶穿隙，
+ * 5 越野调速，6 全赛程，7 机翼舵机与全赛程联合回放。 */
 #ifndef SKY_COURSE_REPLAY
 #define SKY_COURSE_REPLAY 0
 #endif
-#if SKY_COURSE_REPLAY < 0 || SKY_COURSE_REPLAY > 5
+#if SKY_COURSE_REPLAY < 0 || SKY_COURSE_REPLAY > 7
 #error "Invalid course replay selection"
 #endif
 

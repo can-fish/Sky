@@ -83,15 +83,27 @@ static void sensors(sky_track_replay_t *r, float rate)
     sky_heading_update(&r->heading, &r->attitude, &r->gps, t, 1u);
 }
 
-uint8_t sky_track_sim_step(sky_track_replay_t *r, int32_t target_mm_s)
+void sky_track_model_step(sky_track_replay_t *r, int32_t target_mm_s, uint8_t grounded)
 {
     ++r->index;
     r->sample_us += 5000u;
-    float rate = drive_model(r, target_mm_s);
+    float rate = 0.0f;
+    if (grounded) {
+        rate = drive_model(r, target_mm_s);
+    } else {
+        r->speed_mm_s = target_mm_s;
+        r->x_mm += 0.005f * target_mm_s * sinf(r->yaw_rad);
+        r->y_mm += 0.005f * target_mm_s * cosf(r->yaw_rad);
+    }
     sensors(r, rate);
     sky_ground_input_t in = { .gps = &r->gps, .heading = &r->heading,
-                              .wheel = &r->wheel, .grounded = 1u };
+                              .wheel = &r->wheel, .grounded = grounded };
     sky_ground_update(&r->ground, &in, r->sample_us);
+}
+
+uint8_t sky_track_sim_step(sky_track_replay_t *r, int32_t target_mm_s)
+{
+    sky_track_model_step(r, target_mm_s, 1u);
     sky_route_result_t projection = sky_route_update(&r->route, &r->course, &r->ground.fused, r->sample_us);
     if (r->index < 400u) { return projection == SKY_R_NO_POS; }
     if (projection != SKY_R_OK) {
