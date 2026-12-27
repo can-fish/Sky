@@ -35,6 +35,11 @@ typedef struct {
     uint8_t seen, candidate, streak, gap_armed, traversed_cones;
 } sky_ground_run_t;
 
+uint8_t sky_ground_fresh(const sky_ground_observation_t *obs, uint32_t now);
+uint8_t sky_ground_path_valid(const sky_ground_observation_t *obs);
+uint8_t sky_ground_geometry_valid(const sky_ground_run_config_t *cfg);
+uint8_t sky_ground_config_valid(const sky_ground_run_config_t *cfg);
+int16_t sky_ground_steering(const sky_ground_run_config_t *cfg, int32_t x, int32_t y, int16_t old);
 /* 初始化或人工重新授权时清零。停止后不能在原进度上重新发车。 */
 uint8_t sky_ground_run_ready(const sky_ground_run_config_t *cfg,
                              const sky_ground_observation_t *obs, uint32_t now_us,

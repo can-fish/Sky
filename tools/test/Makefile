@@ -54,7 +54,8 @@ display: test_display$(EXE)
 	./test_display$(EXE)
 
 DISPLAY_SRC := test_display.c $(CAR)/code/app/sky_display.c $(CAR)/code/common/sky_shared.c
-test_display$(EXE): $(DISPLAY_SRC) $(CAR)/code/common/sky_display.h $(CAR)/code/bsp/sky_st7789.h sky_test.h
+test_display$(EXE): $(DISPLAY_SRC) $(CAR)/code/common/sky_display.h $(CAR)/code/common/sky_trial.h \
+                   $(CAR)/code/app/sky_lcd_font.inc $(CAR)/code/bsp/sky_st7789.h sky_test.h
 	$(CC) $(CFLAGS) $(INC) -o $@ $(DISPLAY_SRC)
 
 .PHONY: dl1b
@@ -129,7 +130,7 @@ test_waypoint$(EXE): test_waypoint.c $(WP_C) $(GEO_C) $(WP_HDR) $(CAR)/code/esti
 
 # 复用应用、控制、仲裁、执行器、IMU 驱动和诊断。主机替换 GPIO、PWM、TIM、SPI、UART 和时钟。
 BENCH_SRC := test_bench.c $(CAR)/code/app/sky_workers.c $(GPS_SRC) $(HEADING_C) $(GEO_C) $(WP_C) $(CAR)/code/app/sky_bench.c $(CAR)/code/app/sky_menu.c \
-             $(CAR)/code/common/sky_shared.c $(CAR)/code/mission/sky_ground_run.c \
+             $(CAR)/code/common/sky_shared.c $(CAR)/code/mission/sky_ground_run.c $(CAR)/code/app/sky_trial_control.c \
              $(CAR)/code/actuator/sky_bldc.c \
              $(PI_C) $(CAR)/code/control/sky_speed.c $(HCTRL_C) \
              $(CAR)/code/actuator/sky_servo.c $(CAR)/code/actuator/sky_steer_angle.c \
@@ -137,8 +138,8 @@ BENCH_SRC := test_bench.c $(CAR)/code/app/sky_workers.c $(GPS_SRC) $(HEADING_C) 
              $(CAR)/code/bsp/sky_imu660ra.c $(CAR)/code/estimator/sky_imu.c $(ATT_C) mocks/imu660ra_mock.c \
              $(CAR)/code/app/sky_app.c $(GATE_C) $(CAR)/code/services/sky_debug.c \
              $(CAR)/code/actuator/sky_bldc_feedback.c $(CAR)/code/services/sky_log.c
-BENCH_HDR := $(CAR)/code/app/sky_workers.h mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/actuator/sky_bldc.h \
-             mocks/imu660ra_mock.h $(CAR)/code/bsp/sky_imu660ra_init.inc $(ATT_HDR) \
+BENCH_HDR := $(PWM_GUARD)/bldc_speed_feedback.h $(CAR)/code/app/sky_workers.h mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/actuator/sky_bldc.h \
+             $(CAR)/code/app/sky_trial_control.h mocks/imu660ra_mock.h $(CAR)/code/bsp/sky_imu660ra_init.inc $(ATT_HDR) \
              $(wildcard $(CAR)/code/control/*.h) $(WP_HDR) $(CAR)/code/estimator/sky_geo.h \
              $(CAR)/code/actuator/sky_servo.h $(CAR)/code/actuator/sky_servo_config.h \
              $(CAR)/code/actuator/sky_steer_angle.h $(CAR)/code/bsp/sky_mini_z129.h \
@@ -154,7 +155,7 @@ bench: test_bench$(EXE)
 	./test_bench$(EXE)
 
 test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR)
-	$(CC) $(CFLAGS) $(INC) -Imocks -o $@ $(BENCH_SRC) -lm
+	$(CC) $(CFLAGS) $(INC) -Imocks -I$(PWM_GUARD) -o $@ $(BENCH_SRC) -lm
 
 PWM_GUARD_SRC := test_pwm_guard.c pwm_pair.c $(PWM_GUARD)/bldc_pwm_guard.c $(CAR)/code/actuator/sky_bldc.c
 PWM_GUARD_HDR := $(PWM_GUARD)/bldc_pwm_guard.h $(CAR)/code/actuator/sky_bldc.h \

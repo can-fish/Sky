@@ -61,9 +61,13 @@ uint8_t sky_pwm_init(void)
     }
     IfxGtm_Cmu_setGclkFrequency(&MODULE_GTM, IfxGtm_Cmu_getModuleFrequency(&MODULE_GTM));
     IfxGtm_Cmu_enableClocks(&MODULE_GTM, IFXGTM_CMU_CLKEN_FXCLK);
-    /* FXCLK1 = GCLK / 16，1 kHz 周期可放进 TOM 的 16 位比较寄存器。 */
-    period = (uint32)(IfxGtm_Cmu_getFxClkFrequency(&MODULE_GTM, IfxGtm_Cmu_Fxclk_1, TRUE) / PWM_HZ);
-    if (period < 1000u || period > 65535u)
+    while (!IfxGtm_Cmu_isFxClockEnabled(&MODULE_GTM))
+    {
+        if (IfxStm_getLower(&MODULE_STM0) - start >= timeout) { return 0u; }
+    }
+    /* FXCLK1 = GCLK / 16. Allow both heartbeat periods in the 16-bit TOM. */
+    period = (uint32)(IfxGtm_Cmu_getFxClkFrequency(&MODULE_GTM, IfxGtm_Cmu_Fxclk_1, FALSE) / PWM_HZ);
+    if (period < 6000u || sky_pwm_ticks(period, 1u) > 65535u)
     {
         return 0u;  /* 保持 GPIO 低电平 */
     }
@@ -82,11 +86,16 @@ uint8_t sky_pwm_init(void)
     return 1u;
 }
 
-void sky_pwm_set_duty_pm(uint16_t duty_pm)
+void sky_pwm_set_duty_pm(uint16_t duty_pm, uint8_t phase)
 {
     if (pwm_period != 0u)
     {
-        uint32_t compare = (uint32_t)pwm_period * duty_pm / 1000u;
-        IfxGtm_Tom_Ch_setCompareOneShadow(PWM_TOM, PWM_CH, (uint16)compare);
+        Ifx_GTM_TOM_TGC *tgc = IfxGtm_Tom_Ch_getTgcPointer(PWM_TOM, 1u);
+        uint32_t period = sky_pwm_ticks(pwm_period, phase);
+        uint32_t compare = period * duty_pm / 1000u;
+        /* Both shadow writes must transfer on the same natural period boundary. */
+        IfxGtm_Tom_Tgc_enableChannelUpdate(tgc, PWM_CH, FALSE);
+        IfxGtm_Tom_Ch_setCompareShadow(PWM_TOM, PWM_CH, (uint16)period, (uint16)compare);
+        IfxGtm_Tom_Tgc_enableChannelUpdate(tgc, PWM_CH, TRUE);
     }
 }

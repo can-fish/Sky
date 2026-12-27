@@ -61,6 +61,18 @@ void gtm_pwm_in_isr(void)
 // CPU0 的 1 ms 任务独立检查超时。仅在读取输入和更新保护状态时屏蔽嵌套中断。
 void pwm_input_step(void)
 {
+    /* motor_init() reconfigures GTM after pwm_input_init(). Check the final
+       TIM clock before accepting EN, not the provisional setup clock. */
+    static uint8 checked;
+    if (!checked) {
+        checked = 1u;
+        float32 hz = IfxGtm_Cmu_getClkFrequency(&MODULE_GTM, IfxGtm_Cmu_Clk_0, FALSE);
+        if (!(hz >= 99990000.0f && hz <= 100010000.0f)) {
+            uint32 key = interrupt_global_disable();
+            pwm_guard_init(&pwm_in_guard, 0u, IfxStm_getLower(&MODULE_STM0));
+            interrupt_global_enable(key);
+        }
+    }
     uint32 mask = interrupt_global_disable();
     uint8 enabled = !gpio_get_level(EN_PIN);
     uint8 inhibit = motor_control.run_model != USER_INPUT ||

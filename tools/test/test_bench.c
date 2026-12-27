@@ -1,4 +1,5 @@
 #include "sky_test.h"
+#include "bldc_speed_feedback.h"
 #include "IfxPort.h"
 #include "imu660ra_mock.h"
 #include "tau1201_mock.h"
@@ -174,10 +175,11 @@ uint8_t sky_pwm_init(void)
     return pwm_ok;
 }
 
-void sky_pwm_set_duty_pm(uint16_t duty_pm)
+void sky_pwm_set_duty_pm(uint16_t duty_pm, uint8_t phase)
 {
     CHECK(pwm_ok && duty_pm <= 80u, "PWM must be initialized and capped at 8%");
-    ++writes;
+    CHECK(phase <= 1u, "PWM heartbeat phase");
+    if (pwm_pm != duty_pm) { ++writes; }
     pwm_pm = duty_pm;
 }
 
@@ -449,14 +451,16 @@ static void test_menu(void)
     CHECK(worker.out.calibration == 1u && bench.calibration_seen == 1u &&
           !pwm_pm && steer_us == SKY_SERVO_CENTER_US, "CPU2 forwards one sensor calibration per press");
     ui_key(0, 30); ui_key(8, 40); ui_key(0, 30); ui_key(1, 100);
-    CHECK(bench.menu.page == UI_MENU && bench.menu.selected == 2 && !pwm_pm, "wrap to drive");
+    CHECK(bench.menu.page == UI_MENU && bench.menu.selected == 6 && !pwm_pm, "wrap to auto test");
+    for (unsigned i = 0; i < 3; ++i) { ui_key(0, 30); ui_key(1, 30); }
     ui_key(0, 30); ui_key(4, 100);
     CHECK(bench.menu.page == UI_DRIVE && steer_us == SKY_SERVO_CENTER_US, "enter does not steer");
-    sky_panel_stamp_t old = { .generation = bench.menu.generation - 1u, .time_us = now_us };
+    sky_panel_stamp_t old = { .generation = bench.menu.generation - 1u, .time_us = now_us, .page = UI_DRIVE };
     sky_panel_ack_publish(&g_sky_shared.panel_ack, &old);
     ui_key(0, 30); ui_key(1, 50);
     CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "no fresh display ack");
-    sky_panel_stamp_t ack = { .generation = bench.menu.generation, .time_us = now_us };
+    sky_panel_stamp_t ack = { .generation = bench.menu.generation, .time_us = now_us, .page = UI_DRIVE,
+                              .timed = bench.menu.timed };
     sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
     ui_key(1, 50);
     CHECK(bench.app == SKY_APP_STANDBY, "held key after display recovery");
@@ -465,11 +469,88 @@ static void test_menu(void)
     ui_key(0, 60); ui_key(1, 50);
     CHECK(bench.app == SKY_APP_RUN, "separate S2 starts");
     ui_key(0, 30); ui_key(4, 60);
-    CHECK(bench.app != SKY_APP_RUN && !pwm_pm && steer_us == SKY_SERVO_CENTER_US,
+    CHECK(bench.app != SKY_APP_RUN && bench.timer == TIMER_KEY && !pwm_pm && steer_us == SKY_SERVO_CENTER_US,
           "running S4 stops without steering");
     ui_key(0, 30); ui_key(8, 40);
     CHECK(bench.menu.page == UI_MENU, "back");
     ui_key(0, 30);
+}
+
+static void tap(uint8_t key)
+{
+    ui_key(0, 30);
+    ui_key(key, 30);
+}
+
+static void display_ack(void)
+{
+    sky_panel_stamp_t ack = { .generation = bench.menu.generation, .time_us = now_us,
+                              .timed = bench.menu.timed, .page = bench.menu.page, .trial = bench.menu.trial,
+                              .trial_ready = bench.trial.block == TRIAL_READY };
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+}
+
+static void test_timed(void)
+{
+    boot(UINT32_MAX - 1600000u, 1u);
+    sky_menu_enable(&bench);
+    tap(8); tap(2); tap(2); tap(4);
+    CHECK(bench.menu.page == UI_SETUP && bench.menu.timed.rpm == 1200u &&
+          bench.menu.timed.ms == 1000u, "timed defaults");
+    for (unsigned i = 0; i < 4; ++i) { tap(1); }
+    CHECK(bench.menu.timed.rpm == 1500u, "RPM ceiling");
+    for (unsigned i = 0; i < 5; ++i) { tap(2); }
+    CHECK(bench.menu.timed.rpm == 1100u && !writes, "RPM floor and no drive on setup");
+    tap(4); tap(2); tap(2);
+    CHECK(bench.menu.timed.ms == 500u && !writes, "duration floor");
+    tap(8); tap(2); tap(4);
+    CHECK(bench.menu.page == UI_DRIVE && !writes, "separate drive page");
+    sky_panel_stamp_t wrong = { .generation = bench.menu.generation, .time_us = now_us, .page = UI_DRIVE,
+                                .timed = SKY_TIMED_DEFAULT };
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &wrong);
+    tap(1);
+    CHECK(!writes && bench.app == SKY_APP_STANDBY, "display must confirm exact pair of settings");
+    display_ack();
+    tap(1);
+    CHECK(bench.timer == TIMER_RUN && bench.speed.target_rpm == 1100u, "start with edited RPM");
+    uint32_t start = bench.timed_start_us;
+    worker.menu.timed.ms = 5000u;
+    worker.menu.timed.rpm = 1500u;
+    for (unsigned i = 0; i < 520 && now_us - start < 499000u; ++i)
+    {
+        if (!(i % 100u)) { display_ack(); }
+        speed_ms(1, 1100, 1);
+    }
+    CHECK(now_us < start && bench.app == SKY_APP_RUN && bench.menu.timed.ms == 500u &&
+          bench.speed.target_rpm == 1100u, "deadline across rollover, no mid-run reconfiguration");
+    speed_ms(1, 1100, 1);
+    CHECK(bench.timer == TIMER_DONE && bench.app == SKY_APP_STANDBY && !bench.gate.cmd.drive_value &&
+          !bench.speed.request_pm && pwm_pm == 1u && steer_us == SKY_SERVO_CENTER_US,
+          "deadline revokes request, resets PI, centers steering and starts neutral tail");
+    speed_ms(10, 1100, 1);
+    CHECK(!pwm_pm && bench.motor.state == SKY_BLDC_IDLE, "DC low after tail");
+    display_ack();
+    ui_key(1, 80);
+    CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "held start cannot retrigger");
+    worker.menu.timed.ms = 5500u;
+    ui_key(0, 30);
+    display_ack();
+    tap(1);
+    CHECK(!pwm_pm && bench.app == SKY_APP_STANDBY, "reject invalid duration from CPU2");
+    worker.menu.timed = (sky_timed_config_t)SKY_TIMED_DEFAULT;
+    ui_key(0, 30);
+    display_ack();
+    tap(1);
+    CHECK(bench.timer == TIMER_RUN, "fresh start required");
+    speed_ms(470, 1200, 0);
+    CHECK(bench.timer == TIMER_LINK && bench.app == SKY_APP_STANDBY && !pwm_pm,
+          "stalled CPU1 stops before timer deadline");
+    display_ack();
+    tap(1);
+    speed_ms(2, 1900, 0);
+    speed_ms(48, 1200, 0);
+    CHECK(bench.timer == TIMER_FAST && !pwm_pm && bench.app == SKY_APP_STANDBY,
+          "overspeed cancels timed drive");
 }
 
 static void test_core_services(void)
@@ -517,7 +598,7 @@ static void test_core_services(void)
     boot(0, 1);
     sky_menu_enable(&bench);
     worker.menu.page = worker.out.page = UI_DRIVE;
-    sky_panel_stamp_t ack = { .generation = 1, .time_us = now_us };
+    sky_panel_stamp_t ack = { .generation = 1, .time_us = now_us, .page = UI_DRIVE, .timed = SKY_TIMED_DEFAULT };
     sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
     ui_key(0, 60); ui_key(1, 50);
     CHECK(bench.app == SKY_APP_RUN, "fresh drive page authorizes a local press");
@@ -585,6 +666,38 @@ static void test_serial(void)
     sample_ms(20u, 1u);
     CHECK(!worker.debug.ready && !uart_calls && pwm_pm == 1u, "UART failure isolated");
     uart_ok = 1u;
+}
+
+/* 4 physical poles, 12 Hall transitions per mechanical revolution. Feed
+   TC264's real conversion into the TC377 TIM decoder in both directions. */
+static void test_bds3650_feedback(void)
+{
+    const uint32_t rpm[] = { 600u, 1100u, 1200u, 1500u, 1800u, 2400u };
+    CHECK(POLEPAIRS == 2u && bldc_shaft_rpm(500000u) == 1000u,
+          "5 ms Hall interval on a four-pole motor is 1000 shaft rpm");
+    CHECK(bldc_shaft_rpm(0u) == 0u && bldc_shaft_rpm(1100000u) == 0u &&
+          bldc_shaft_rpm(UINT32_MAX) == 0u, "zero and timed-out intervals do not report speed");
+    CHECK(bldc_speed_signal(-1200) == -1140 && bldc_speed_signal(1200) == 1140,
+          "1200 rpm gives 1140 Hz, direction on separate wire");
+    for (unsigned direction = 0; direction < 2; ++direction)
+    {
+        boot(0, 1);
+        for (unsigned i = 0; i < sizeof(rpm) / sizeof(rpm[0]); ++i)
+        {
+            uint32_t hall = (uint32_t)(6000000000ULL / (12u * rpm[i]));
+            int32_t shaft = (int32_t)bldc_shaft_rpm(hall);
+            int32_t signed_hz = bldc_speed_signal(direction ? shaft : -shaft);
+            uint32_t hz = (uint32_t)(signed_hz < 0 ? -signed_hz : signed_hz);
+            CHECK(hz != 0u, "test speed must be measurable");
+            if (!hz) { continue; }
+            uint32_t period = capture_clock / hz;
+            capture(period, period / 2u, direction, 0);
+            capture(period, period / 2u, direction, 0);
+            CHECK(bench.feedback.valid && bench.feedback.rpm == rpm[i] &&
+                  bench.feedback.direction == (direction ? SKY_DIR_FORWARD : SKY_DIR_REVERSE) &&
+                  !pwm_pm, "paired four-pole tachometer conversion");
+        }
+    }
 }
 
 static void test_feedback_measurements(void)
@@ -1450,6 +1563,201 @@ static void test_gps_bench(void)
 }
 
 #if SKY_IMU_ENABLED
+static sky_ground_observation_t camera;
+
+static void trial_frame(uint8_t view)
+{
+    camera.view = view;
+    camera.t_capture_us = now_us;
+    ++camera.seq;
+    sky_ground_observation_publish(&camera);
+}
+
+static void trial_ticks(uint8_t view, unsigned ticks)
+{
+    for (unsigned i = 0; i < ticks; ++i)
+    {
+        trial_frame(view);
+        if (i % 10u == 0u) { display_ack(); }
+        if (bench.menu.trial.mode == TRIAL_STEER) { ui_key(0, 10); }
+        else { speed_ms(10, 1100u, 0u); }
+    }
+}
+
+static void trial_boot(uint8_t mode, uint16_t seconds)
+{
+    memset(&g_sky_shared, 0, sizeof(g_sky_shared));
+    mock_imu.online = 1u;
+    boot(UINT32_MAX - 2600000u, 1u);
+    sky_menu_enable(&bench);
+    bench.ground_config = (sky_ground_run_config_t){ 1800, 1100, 215, 450, 550, 300 };
+    worker.out.page = worker.menu.page = UI_AUTO_TEST;
+    worker.out.trial = worker.menu.trial = (sky_trial_config_t){
+        .mode = mode, .seconds = seconds, .max_rpm = 1500u };
+    ui_key(0, 2100);
+    CHECK(bench.trial.block == TRIAL_VISION && !pwm_pm, "real frames required with valid calibration");
+    camera = (sky_ground_observation_t){ .quality = 90u, .valid = 1u, .path_x_mm = 900,
+        .path_y_mm = 160, .entry_mm = 900, .gap_count = 2, .gap_target = 1,
+        .gap_width_mm = 650, .gap_x_mm = 600, .gap_y_mm = -200 };
+    trial_frame(SKY_VIEW_PATH);
+    ui_key(0, 10);
+    CHECK(bench.trial.block == TRIAL_READY, "IMU and new path permit a trial");
+}
+
+static void trial_start(uint8_t mode, uint16_t seconds)
+{
+    trial_boot(mode, seconds);
+    display_ack();
+    tap(1);
+    CHECK(bench.app == SKY_APP_RUN && bench.trial.active, "explicit start on auto test");
+}
+
+static void test_trial_menu(void)
+{
+    boot(0, 1);
+    sky_menu_enable(&bench);
+    tap(8); tap(1); tap(4);
+    CHECK(bench.menu.page == UI_AUTO_TEST && bench.trial.block == TRIAL_PASSIVE, "passive boot");
+    display_ack(); tap(1);
+    CHECK(!writes && !steer_writes && bench.app == SKY_APP_STANDBY, "passive page cannot actuate");
+    tap(8); tap(1); tap(4);
+    CHECK(bench.menu.page == UI_AUTO_SETUP, "enter auto setup");
+    tap(1); tap(1); tap(4);
+    for (unsigned i = 0; i < 4; ++i) { tap(1); }
+    CHECK(bench.menu.trial.max_rpm == 1800, "upper trip limit");
+    for (unsigned i = 0; i < 7; ++i) { tap(2); }
+    CHECK(bench.menu.trial.max_rpm == 1200, "lower trip limit");
+    tap(4);
+    for (unsigned i = 0; i < 5; ++i) { tap(2); }
+    CHECK(bench.menu.trial.mode == TRIAL_TRACK && bench.menu.trial.seconds == 1 && !writes,
+          "mode and deadline setup do not drive");
+    tap(8); tap(2); tap(4); display_ack(); tap(1);
+    CHECK(bench.trial.block == TRIAL_CAL && !writes, "factory zero calibration prevents start");
+    tap(8); tap(1); tap(1); tap(4); tap(1); tap(2);
+    CHECK(bench.menu.page == UI_VISION && !writes && !steer_writes, "vision page remains passive");
+}
+
+static void test_trials(void)
+{
+    puts("== P1.0 autonomous trials / launch interlock / deadlines ==");
+    trial_boot(TRIAL_TRACK, 5);
+    sky_panel_stamp_t wrong = { .page = UI_AUTO_TEST, .generation = bench.menu.generation,
+        .time_us = now_us, .trial = bench.menu.trial, .trial_ready = 1u };
+    ++wrong.trial.seconds;
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &wrong);
+    tap(1);
+    CHECK(!writes && bench.app == SKY_APP_STANDBY, "wrong displayed deadline cannot authorize");
+    trial_frame(SKY_VIEW_PATH);
+    wrong.trial = bench.menu.trial;
+    wrong.trial_ready = 0;
+    sky_panel_ack_publish(&g_sky_shared.panel_ack, &wrong);
+    tap(1);
+    CHECK(!writes, "locked display cannot authorize start");
+
+    trial_start(TRIAL_TRACK, 5);
+    sky_ground_observation_publish(&camera);
+    ui_key(0, 10);
+    CHECK(!pwm_pm && bench.trial.result == TRIAL_VISION, "replayed exposure trips tracking");
+
+    trial_start(TRIAL_TRACK, 5);
+    trial_frame(SKY_VIEW_PATH);
+    sample_ms(90, 0);
+    CHECK(!pwm_pm && bench.trial.result == TRIAL_VISION, "camera stopped on a good image");
+
+    trial_start(TRIAL_TRACK, 5);
+    mock_imu.hang = 1u;
+    trial_ticks(SKY_VIEW_PATH, 8);
+    CHECK(!pwm_pm && bench.trial.result == TRIAL_IMU, "IMU loss faults autonomous tracking");
+    mock_imu.hang = 0u;
+
+    trial_start(TRIAL_STEER, 2);
+    trial_ticks(SKY_VIEW_PATH, 85);
+    CHECK(steer_us > SKY_SERVO_CENTER_US && !writes && !bench.gate.cmd.drive_value &&
+          bench.speed.mode == SKY_SPEED_OFF, "steer-only never starts PI or motor");
+    ui_key(4, 20);
+    CHECK(bench.trial.result == TRIAL_KEY && !writes && steer_us == SKY_SERVO_CENTER_US,
+          "key stops steer-only and recenters");
+
+    trial_start(TRIAL_TRACK, 1);
+    uint32_t start = bench.trial.start_us;
+    CHECK(pwm_pm && bench.speed.target_rpm == 1100u, "low-speed tracking active");
+    trial_ticks(SKY_VIEW_PATH, 98);
+    CHECK(bench.trial.active && now_us - start == 990000u, "still running just before deadline");
+    trial_ticks(SKY_VIEW_PATH, 2);
+    CHECK(now_us < start && bench.app == SKY_APP_STANDBY && !pwm_pm &&
+          bench.trial.result == TRIAL_TIME && !bench.speed.request_pm, "auto deadline across wrap");
+
+    trial_start(TRIAL_FULL, 20);
+    CHECK(bench.speed.target_rpm == 1400u, "cruise leaves 100 rpm margin");
+    speed_ms(2, 1550u, 0);
+    CHECK(bench.app == SKY_APP_FAULT && bench.trial.result == TRIAL_FAST &&
+          !pwm_pm && !bench.trial.active, "sample-level overspeed trip");
+    display_ack(); tap(1);
+    CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "fault acknowledgment cannot restart");
+
+    trial_start(TRIAL_TRACK, 20);
+    worker.menu.trial.seconds = 25;
+    trial_ticks(SKY_VIEW_PATH, 3);
+    CHECK(bench.app == SKY_APP_FAULT && bench.trial.result == TRIAL_LINK && !pwm_pm,
+          "cannot extend live trial");
+
+    trial_start(TRIAL_TRACK, 5);
+    for (unsigned i = 0; i < 50; ++i) { trial_frame(SKY_VIEW_PATH); speed_ms(10, 1100, 0); }
+    CHECK(bench.trial.result == TRIAL_LINK && !pwm_pm, "display stall aborts auto");
+
+    trial_start(TRIAL_ELEMENT, 30);
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    trial_ticks(SKY_VIEW_TERRAIN, 3);
+    trial_ticks(SKY_VIEW_EXIT, 2);
+    CHECK(bench.trial.active, "do not count two exit images");
+    trial_ticks(SKY_VIEW_EXIT, 2);
+    CHECK(bench.app == SKY_APP_FINISHED && bench.trial.result == TRIAL_COMPLETE && !pwm_pm,
+          "single element stops without exiting into cruise");
+
+    trial_start(TRIAL_CONES, 30);
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    trial_ticks(SKY_VIEW_TERRAIN, 1);
+    CHECK(bench.trial.result == TRIAL_ORDER && !pwm_pm, "cones rejects a different element");
+    trial_start(TRIAL_CONES, 30);
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    trial_ticks(SKY_VIEW_CONES, 3);
+    camera.gap_passed = 1; camera.gap_side = -1; camera.gap_target = 2;
+    trial_ticks(SKY_VIEW_CONES, 1);
+    camera.gap_passed = 2; camera.gap_side = 1;
+    trial_ticks(SKY_VIEW_CONES, 1);
+    trial_ticks(SKY_VIEW_EXIT, 4);
+    CHECK(bench.app == SKY_APP_FINISHED && bench.ground_run.passed == 2 && !pwm_pm,
+          "confirmed gaps and exit finish cones");
+
+    trial_start(TRIAL_BYPASS, 30);
+    trial_ticks(SKY_VIEW_BYPASS, 3);
+    trial_ticks(SKY_VIEW_BYPASS_EXIT, 4);
+    CHECK(bench.app == SKY_APP_FINISHED && !pwm_pm, "isolated bypass exits before barrel");
+    trial_start(TRIAL_TURN, 30);
+    trial_ticks(SKY_VIEW_BARREL, 3);
+    trial_ticks(SKY_VIEW_RETURN_PATH, 3);
+    CHECK(bench.trial.active, "camera alone cannot finish turn");
+    bench.ground_run.turn_yaw_cdeg = 17500;
+    trial_ticks(SKY_VIEW_RETURN_PATH, 2);
+    CHECK(bench.app == SKY_APP_FINISHED && !pwm_pm, "turn also requires reversed heading");
+
+    trial_start(TRIAL_TURN, 30);
+    trial_ticks(SKY_VIEW_BARREL, 3);
+    bench.trial.turn_us = now_us - 9990000u;
+    trial_ticks(SKY_VIEW_BARREL, 1);
+    CHECK(bench.trial.result == TRIAL_TURN_TIMEOUT && !pwm_pm, "turn deadline");
+    trial_start(TRIAL_ELEMENT, 30);
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    bench.trial.area_us = now_us - 14990000u;
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    CHECK(bench.trial.result == TRIAL_AREA_TIMEOUT && !pwm_pm, "area deadline");
+    trial_start(TRIAL_CONES, 30);
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    trial_ticks(SKY_VIEW_CONES, 403);
+    CHECK(bench.trial.result == TRIAL_GAP_TIMEOUT && !pwm_pm, "unchanged gap cannot renew timeout");
+    mock_imu.online = 0;
+}
+
 static void test_wingless_control(void)
 {
     const sky_ground_run_config_t ground = { 1800, 900, 215, 450, 550, 300 };
@@ -1880,8 +2188,10 @@ int main(void)
     test_timeout_recovery();
     test_front_serial();
     test_menu();
+    test_timed();
     test_core_services();
     test_serial();
+    test_bds3650_feedback();
     test_feedback_measurements();
     test_feedback_serial_and_s2();
     test_speed_commands();
@@ -1894,6 +2204,8 @@ int main(void)
     test_gps_bench();
 #if SKY_IMU_ENABLED
     test_wingless_control();
+    test_trial_menu();
+    test_trials();
     test_heading_control_bench();
     test_waypoint_bench();
     test_waypoint_commands();

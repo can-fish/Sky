@@ -8,6 +8,8 @@
 typedef struct {
     sky_gps_t gps;
     uint32_t time_us, generation, calibration;
+    sky_timed_config_t timed;
+    sky_trial_config_t trial;
     uint8_t page, selected;
 } sky_aux_data_t;
 SKY_SNAPSHOT_DEFINE(sky_aux, sky_aux_data_t)       /* CPU2 -> CPU0 */

@@ -16,6 +16,7 @@ typedef struct {
     sky_bldc_state_t state;
     uint32_t entered_us;
     uint16_t duty_pm;
+    uint8_t phase;
 } sky_bldc_t;
 
 void sky_bldc_init(sky_bldc_t *motor);

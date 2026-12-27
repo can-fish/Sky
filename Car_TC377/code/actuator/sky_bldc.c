@@ -9,6 +9,7 @@ void sky_bldc_init(sky_bldc_t *motor)
 {
     motor->entered_us = 0u;
     motor->duty_pm = 0u;
+    motor->phase = 0u;
     motor->state = sky_pwm_init() ? SKY_BLDC_IDLE : SKY_BLDC_DISABLED;
 }
 
@@ -77,9 +78,13 @@ void sky_bldc_step(sky_bldc_t *motor, uint32_t now_us, const sky_gate_t *gate)
             break;
     }
 
-    if (duty_pm != motor->duty_pm)
+    /* Only a new gate publication toggles the carrier. A free-running timer
+       or repeated calls with the same command must never renew the lease. */
+    uint8_t phase = duty_pm ? (uint8_t)(cmd->seq & 1u) : 0u;
+    if (duty_pm != motor->duty_pm || (duty_pm && phase != motor->phase))
     {
-        sky_pwm_set_duty_pm(duty_pm);
+        sky_pwm_set_duty_pm(duty_pm, phase);
+        motor->phase = phase;
         motor->duty_pm = duty_pm;
     }
 }

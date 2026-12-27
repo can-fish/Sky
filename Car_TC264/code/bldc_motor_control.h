@@ -44,7 +44,7 @@
 
 #define COMMUTATION_TIMEOUT (5000           )   // 换相超时时间  单位：10us
 
-#define POLEPAIRS           (1              )   // 电机极对数
+#include "bldc_speed_feedback.h"
 
 #define PWM_PIT_NUM         (60*FPWM        )
 

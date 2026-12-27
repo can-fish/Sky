@@ -1,7 +1,8 @@
 #ifndef SKY_GROUND_RUN_CONFIG_H
 #define SKY_GROUND_RUN_CONFIG_H
 
-/* 回放模式必须为 0。使能后仍须有合格的实帧和完成底盘标定才能发车。 */
+/* TFT 下默认同时提供 DRIVE TEST 和 AUTO TEST。设为 1 禁用普通台架入口。
+ * 无屏时 1 选择限时全程。所有自主模式均须真实观测，回放模式必须为 0。 */
 #ifndef SKY_GROUND_RUN
 #define SKY_GROUND_RUN 0
 #endif

@@ -132,8 +132,10 @@ void core0_main(void)
     sky_bench_init(&g_bench);
 #if SKY_TFT_ENABLED
     sky_menu_enable(&g_bench);
+#elif !SKY_GROUND_RUN
+    sky_bench_enable_timer(&g_bench);
 #endif
-#if SKY_GROUND_RUN
+#if SKY_GROUND_RUN || SKY_TFT_ENABLED
     const sky_ground_run_config_t ground = {
         .cruise_rpm = SKY_GROUND_CRUISE_RPM,
         .crawl_rpm = SKY_GROUND_CRAWL_RPM,
@@ -142,7 +144,11 @@ void core0_main(void)
         .gap_clear_mm = SKY_GROUND_GAP_CLEAR_MM,
         .brake_mm = SKY_GROUND_BRAKE_MM
     };
+#if SKY_GROUND_RUN
     sky_bench_enable_ground_run(&g_bench, &ground);
+#else
+    g_bench.ground_config = ground;
+#endif
 #endif
     sky_meter_t meter = { .start = sky_time_us() };
     while (1)

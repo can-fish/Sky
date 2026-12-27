@@ -8,7 +8,7 @@
 #define CONFIRM_FRAMES 3u
 #define STEER_SLEW_PM 60
 
-static uint8_t fresh(const sky_ground_observation_t *o, uint32_t now)
+uint8_t sky_ground_fresh(const sky_ground_observation_t *o, uint32_t now)
 {
     return o && o->valid == 1u && o->quality >= MIN_QUALITY && o->quality <= 100u &&
            o->view <= SKY_VIEW_FINISH && sky_fresh_ms(now, o->t_capture_us, SKY_AGE_VISION_MS);
@@ -19,16 +19,30 @@ static uint8_t target_valid(int32_t x, int32_t y)
     return x >= 100 && x <= 4000 && y >= -2500 && y <= 2500;
 }
 
+uint8_t sky_ground_path_valid(const sky_ground_observation_t *obs)
+{
+    return obs && target_valid(obs->path_x_mm, obs->path_y_mm);
+}
+
+uint8_t sky_ground_geometry_valid(const sky_ground_run_config_t *cfg)
+{
+    return cfg->wheelbase_mm >= 200u && cfg->wheelbase_mm <= 600u &&
+           cfg->full_steer_mrad >= 150u && cfg->full_steer_mrad <= 900u;
+}
+
+uint8_t sky_ground_config_valid(const sky_ground_run_config_t *cfg)
+{
+    return cfg->crawl_rpm && cfg->crawl_rpm < cfg->cruise_rpm &&
+           cfg->cruise_rpm <= SKY_SPEED_MAX_RPM && sky_ground_geometry_valid(cfg) &&
+           cfg->gap_clear_mm && cfg->brake_mm;
+}
+
 uint8_t sky_ground_run_ready(const sky_ground_run_config_t *cfg,
                              const sky_ground_observation_t *obs, uint32_t now,
                              uint8_t imu_valid)
 {
-    return cfg->crawl_rpm && cfg->crawl_rpm < cfg->cruise_rpm &&
-           cfg->cruise_rpm <= SKY_SPEED_MAX_RPM && cfg->wheelbase_mm >= 200u &&
-           cfg->wheelbase_mm <= 600u && cfg->full_steer_mrad >= 150u &&
-           cfg->full_steer_mrad <= 900u && cfg->gap_clear_mm && cfg->brake_mm &&
-           imu_valid && fresh(obs, now) && obs->view == SKY_VIEW_PATH &&
-           target_valid(obs->path_x_mm, obs->path_y_mm);
+    return sky_ground_config_valid(cfg) && imu_valid && sky_ground_fresh(obs, now) &&
+           obs->view == SKY_VIEW_PATH && sky_ground_path_valid(obs);
 }
 
 void sky_ground_run_stop(sky_ground_run_t *r, sky_ground_result_t reason)
@@ -48,7 +62,7 @@ static void change(sky_ground_run_t *r, sky_ground_phase_t phase)
     r->streak = 0u;
 }
 
-static int16_t steering(const sky_ground_run_config_t *cfg, int32_t x, int32_t y, int16_t old)
+int16_t sky_ground_steering(const sky_ground_run_config_t *cfg, int32_t x, int32_t y, int16_t old)
 {
     float curvature = (2.0f * y) / (x * x + y * y);
     int32_t request = (int32_t)(atanf(cfg->wheelbase_mm * curvature) *
@@ -136,7 +150,7 @@ void sky_ground_run_step(sky_ground_run_t *r, const sky_ground_run_config_t *cfg
                          uint32_t yaw_ref, int16_t yaw_cdeg)
 {
     if (r->phase == SKY_GROUND_STOPPED || r->phase == SKY_GROUND_FINISHED) { return; }
-    if (!fresh(o, now)) { sky_ground_run_stop(r, SKY_GROUND_OBSERVATION_LOST); return; }
+    if (!sky_ground_fresh(o, now)) { sky_ground_run_stop(r, SKY_GROUND_OBSERVATION_LOST); return; }
     if (!imu_valid) { sky_ground_run_stop(r, SKY_GROUND_IMU_LOST); return; }
     if (r->phase == SKY_GROUND_WAIT)
     {
@@ -272,7 +286,7 @@ void sky_ground_run_step(sky_ground_run_t *r, const sky_ground_run_config_t *cfg
         sky_ground_run_stop(r, SKY_GROUND_PATH_LOST);
         return;
     }
-    r->steer_pm = steering(cfg, x, y, r->steer_pm);
+    r->steer_pm = sky_ground_steering(cfg, x, y, r->steer_pm);
     return;
 
 wrong_order:

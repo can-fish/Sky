@@ -3,7 +3,7 @@
 
 extern int pwm_pair_test(void);
 
-enum { TICKS_PER_MS = 100000u, FRAME = 100000u };
+enum { TICKS_PER_MS = 100000u, FRAME = 92000u };
 
 typedef struct {
     pwm_guard_t guard;
@@ -59,7 +59,7 @@ static void sync_neutral(fixture_t *f)
 static void start(fixture_t *f)
 {
     sync_neutral(f);
-    CHECK(frame(f, FRAME, 196u, 1u) == 9u && f->guard.phase == PWM_ACTIVE,
+    CHECK(frame(f, 108000u, 210u, 1u) == 9u && f->guard.phase == PWM_ACTIVE,
           "quantized 2 per mille starts after two neutral frames");
 }
 
@@ -112,9 +112,9 @@ static void test_arm_and_reauthorize(void)
 static void test_start_and_normal_stop(void)
 {
     fixture_t f = running();
-    CHECK(frame(&f, FRAME, 4000u, 1u) == 200u, "running frame updates applied duty");
+    CHECK(frame(&f, FRAME, 3680u, 1u) == 200u, "running frame updates applied duty");
     for (unsigned i = 0u; i < 10u; ++i) {
-        CHECK(frame(&f, FRAME, 96u, 1u) == 4u, "10 ms stop ramp applies neutral duty");
+        CHECK(frame(&f, FRAME, 88u, 1u) == 4u, "10 ms stop ramp applies neutral duty");
     }
     CHECK(pin(&f, 1u, 0u, 0u) == 4u, "one missing frame below timeout holds duty");
     CHECK(pin(&f, 1u, 0u, 0u) == 4u, "two missing frames below timeout hold duty");
@@ -129,7 +129,7 @@ static void test_start_and_normal_stop(void)
     CHECK(frame(&f, FRAME, 196u, 1u) == 0u, "premature start stays off");
     locked(&f, PWM_FAULT_START, f.now);
 
-    const uint32_t invalid_start[] = { 169u, 231u };
+    const uint32_t invalid_start[] = { 156u, 212u };
     for (unsigned i = 0u; i < sizeof(invalid_start) / sizeof(invalid_start[0]); ++i) {
         f = fixture(0u);
         arm(&f);
@@ -142,10 +142,10 @@ static void test_start_and_normal_stop(void)
 static void test_capture_limits(void)
 {
     fixture_t f = running();
-    CHECK(frame(&f, 95000u, 190u, 1u) == 10u, "inclusive minimum period");
-    CHECK(frame(&f, 105000u, 210u, 1u) == 10u, "inclusive maximum period");
-    CHECK(frame(&f, FRAME, 70u, 1u) == 3u, "inclusive minimum duty");
-    CHECK(frame(&f, FRAME, 8025u, 1u) == 400u, "inclusive maximum wire duty clamps to 80 per mille");
+    CHECK(frame(&f, 90000u, 180u, 1u) == 10u, "inclusive minimum period");
+    CHECK(frame(&f, 110000u, 220u, 1u) == 10u, "inclusive maximum period");
+    CHECK(frame(&f, 90000u, 63u, 1u) == 3u, "inclusive minimum duty");
+    CHECK(frame(&f, FRAME, 7383u, 1u) == 400u, "inclusive maximum wire duty clamps to 80 per mille");
 
     const struct {
         uint32_t period;
@@ -153,12 +153,13 @@ static void test_capture_limits(void)
         uint8_t coherent;
         pwm_fault_t fault;
     } invalid[] = {
+        { 100000u,          200u, 1u, PWM_FAULT_PERIOD },
         {       0u,            0u, 1u, PWM_FAULT_PERIOD },
-        {  94999u,          190u, 1u, PWM_FAULT_PERIOD },
-        { 105001u,          210u, 1u, PWM_FAULT_PERIOD },
+        {  89999u,          190u, 1u, PWM_FAULT_PERIOD },
+        { 110001u,          210u, 1u, PWM_FAULT_PERIOD },
         {   FRAME,            0u, 1u, PWM_FAULT_WIDTH },
-        {   FRAME,           69u, 1u, PWM_FAULT_WIDTH },
-        {   FRAME,         8026u, 1u, PWM_FAULT_WIDTH },
+        {   FRAME,           64u, 1u, PWM_FAULT_WIDTH },
+        {   FRAME,         7384u, 1u, PWM_FAULT_WIDTH },
         {   FRAME,         FRAME, 1u, PWM_FAULT_WIDTH },
         {   FRAME,    UINT32_MAX, 1u, PWM_FAULT_WIDTH },
         {   FRAME,          200u, 0u, PWM_FAULT_CAPTURE }
@@ -182,13 +183,13 @@ static void test_signal_loss_and_reconnect(void)
     uint32_t fault_time = f.now;
     locked(&f, PWM_FAULT_TIMEOUT, fault_time);
     for (unsigned i = 0u; i < 4u; ++i) {
-        CHECK(frame(&f, FRAME, 4000u, 1u) == 0u, "live PWM reconnect cannot restart");
+        CHECK(frame(&f, FRAME, 3680u, 1u) == 0u, "live PWM reconnect cannot restart");
     }
     CHECK(pin(&f, 0u, 0u, 1u) == 0u, "later inhibit still holds duty off");
     locked(&f, PWM_FAULT_TIMEOUT, fault_time);
     arm(&f);
-    CHECK(frame(&f, FRAME, 4000u, 1u) == 0u, "first reconnect edge only synchronizes");
-    CHECK(frame(&f, FRAME, 4000u, 1u) == 0u, "running PWM cannot bypass startup after rearm");
+    CHECK(frame(&f, FRAME, 3680u, 1u) == 0u, "first reconnect edge only synchronizes");
+    CHECK(frame(&f, FRAME, 3680u, 1u) == 0u, "running PWM cannot bypass startup after rearm");
     locked(&f, PWM_FAULT_START, f.now);
 
     f = running();
@@ -228,6 +229,29 @@ static void test_high_and_service_gap(void)
     CHECK(pwm_guard_service(&f.guard, f.now, 1u, 0u, 0u) == 0u,
           "service gap at timeout removes duty");
     locked(&f, PWM_FAULT_SERVICE, f.now);
+}
+
+static void test_heartbeat(void)
+{
+    fixture_t f = fixture(UINT32_MAX - 35u * TICKS_PER_MS);
+    arm(&f);
+    sync_neutral(&f);
+    CHECK(!frame(&f, FRAME, 184u, 1u), "startup waits for actual carrier change");
+    CHECK(!frame(&f, FRAME, 3680u, 1u), "duty cannot authorize a fixed carrier");
+    CHECK(frame(&f, 108000u, 4320u, 1u) == 200u, "new carrier authorizes");
+    for (unsigned i = 1; i < 25; ++i) {
+        CHECK(frame(&f, 108000u, 4320u + i, 1u) >= 200u, "duty change never renews heartbeat");
+    }
+    CHECK(!frame(&f, FRAME, 3680u, 1u), "late change at deadline cannot renew lease");
+    locked(&f, PWM_FAULT_HEARTBEAT, f.now);
+    CHECK(!frame(&f, 108000u, 4320u, 1u), "resumed heartbeat cannot rearm");
+    arm(&f);
+    start(&f);
+    for (unsigned i = 0; i < 25; ++i) {
+        CHECK(frame(&f, FRAME, 3680u, 1u) == 200u, "valid short before deadline");
+    }
+    CHECK(!pin(&f, 1u, 0u, 0u), "service detects heartbeat loss without waiting for next edge");
+    locked(&f, PWM_FAULT_HEARTBEAT, f.now);
 }
 
 static void test_clock(void)
@@ -274,6 +298,7 @@ int main(void)
     test_capture_limits();
     test_signal_loss_and_reconnect();
     test_high_and_service_gap();
+    test_heartbeat();
     test_clock();
     return sky_test_result();
 }

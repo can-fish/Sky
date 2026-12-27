@@ -23,8 +23,10 @@ void sky_worker_init(sky_worker_t *w, uint32_t now)
 {
     w->last_seq = w->last_missed = 0;
     w->view.report_us = now;
-    w->menu = (sky_menu_t){ .page = UI_CAMERA, .generation = 1 };
-    w->out = (sky_aux_data_t){ .time_us = now, .page = UI_CAMERA, .generation = 1 };
+    w->menu = (sky_menu_t){ .page = UI_CAMERA, .generation = 1, .timed = SKY_TIMED_DEFAULT,
+                            .trial = SKY_TRIAL_DEFAULT };
+    w->out = (sky_aux_data_t){ .time_us = now, .page = UI_CAMERA, .generation = 1,
+                               .timed = SKY_TIMED_DEFAULT, .trial = SKY_TRIAL_DEFAULT };
     sky_debug_init(&w->debug);
     sky_gps_init(&w->out.gps, now);
     sky_aux_publish(&g_sky_links.aux, &w->out);

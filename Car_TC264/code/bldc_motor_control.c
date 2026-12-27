@@ -84,7 +84,7 @@ void phase_change_manage(void)
     // 3.电机转一圈需要换相的次数等于 电机极对数*6
     // 4.因此电机转速等于 模块时钟/单次换相时间/(电机极对数 * 6) * 60，这样可以得到电机每分钟的转速
 
-    speed_temp = FCY * 10 / POLEPAIRS / commutation_time_save;
+    speed_temp = (int32)bldc_shaft_rpm(commutation_time_save);
 
     // 电机反转的时候需要对速度取反
     if(FORWARD == motor_control.spin_dir)
@@ -105,7 +105,7 @@ void phase_change_manage(void)
 //-------------------------------------------------------------------------------------------------------------------
 void phase_change_time_check(void)
 {
-    if(system_getval_ms() > 10)
+    if(system_getval_ms() >= BLDC_HALL_TIMEOUT_MS)
     {
         motor_control.motor_speed = 0;
 
@@ -177,7 +177,7 @@ void motor_dir_out(void)
 //-------------------------------------------------------------------------------------------------------------------
 void motor_speed_out(void)
 {
-    motor_control.motor_speed_filter = (motor_control.motor_speed * 19) / 20;
+    motor_control.motor_speed_filter = bldc_speed_signal(motor_control.motor_speed);
 
     if(motor_control.motor_speed_filter)
     {

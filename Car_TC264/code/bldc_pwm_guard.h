@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* TC377 V0.13 bench link: 1 kHz, 1..80 per mille, fixed DIR low.
+/* Paired link: 920/1080 us, 1..80 per mille, fixed DIR low.
  * All timestamps are low STM ticks. Both entry points run on CPU0 and
  * must be serialized. Only the 1 ms service can release a duty request. */
 typedef enum {
@@ -24,7 +24,8 @@ typedef enum {
     PWM_FAULT_START,
     PWM_FAULT_TIMEOUT,
     PWM_FAULT_HIGH,
-    PWM_FAULT_SERVICE
+    PWM_FAULT_SERVICE,
+    PWM_FAULT_HEARTBEAT
 } pwm_fault_t;
 
 typedef struct {
@@ -33,6 +34,9 @@ typedef struct {
     uint32_t timeout_ticks;
     uint32_t last_service;
     uint32_t last_edge;
+    uint32_t last_change;
+    uint32_t heartbeat_ticks;
+    uint8_t heartbeat_seen;
     uint32_t fault_time;
     uint32_t period;
     uint32_t high;

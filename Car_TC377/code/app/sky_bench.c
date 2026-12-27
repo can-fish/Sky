@@ -1,4 +1,5 @@
 #include "code/app/sky_workers.h"
+#include "code/app/sky_trial_control.h"
 #include "code/bsp/sky_key.h"
 #include "code/common/sky_shared.h"
 #include "code/services/sky_log.h"
@@ -44,6 +45,24 @@ static uint8_t read_aux(sky_bench_t *b, uint32_t now)
     uint8_t calibrate = previous && a.calibration != b->calibration_seen &&
                         b->menu.page == UI_SENSORS && a.page == UI_SENSORS;
     b->calibration_seen = a.calibration;
+    if (b->app == SKY_APP_RUN)
+    {
+        /* Keep the authorized page and limits until the stop has executed. */
+        if (a.page != b->menu.page || a.generation != b->menu.generation ||
+            (b->trial.active && !sky_trial_equal(a.trial, b->menu.trial)))
+        {
+            b->press_pending = 1u;
+            if (b->trial.active) { b->trial.result = TRIAL_LINK; }
+            else { b->timer = TIMER_LINK; }
+        }
+        return 0u;
+    }
+    if (b->menu.page != a.page || !sky_trial_equal(a.trial, b->menu.trial))
+    {
+        b->menu.armed = b->menu.count = b->press_pending = 0;
+        if (b->app == SKY_APP_STANDBY) { b->trial.result = TRIAL_READY; }
+    }
+    b->menu.trial = a.trial;
     if (!previous || b->menu.generation != a.generation)
     {
         b->menu.armed = b->menu.count = b->menu.manual = 0;
@@ -53,6 +72,7 @@ static uint8_t read_aux(sky_bench_t *b, uint32_t now)
     b->menu.generation = a.generation;
     b->menu.page = a.page;
     b->menu.selected = a.selected;
+    if (b->timed_enabled && b->app != SKY_APP_RUN) { b->menu.timed = a.timed; }
     return calibrate;
 }
 
@@ -61,24 +81,41 @@ static void drive_keys(sky_bench_t *b, uint32_t now, uint8_t missed, uint8_t *st
 {
     sky_menu_t *m = &b->menu;
     uint8_t keys = b->keys;
+    sky_panel_stamp_t ack;
+    if (sky_load_acquire(&g_sky_shared.panel_ack.middle) & SKY_SNAPSHOT_NEW)
+    {
+        m->panel_fresh = 1;
+    }
+    uint8_t autonomous = m->page == UI_AUTO_TEST;
+    if (!sky_panel_ack_read(&g_sky_shared.panel_ack, &ack) || ack.page != m->page ||
+        ack.generation != m->generation || sky_age_us(now, ack.time_us) >= 500000u ||
+        (autonomous && b->app == SKY_APP_STANDBY && (!ack.trial_ready || b->trial.block != TRIAL_READY)) ||
+        (autonomous ? !sky_trial_equal(ack.trial, m->trial) :
+         (ack.timed.rpm != m->timed.rpm || ack.timed.ms != m->timed.ms)))
+    {
+        m->panel_fresh = 0;
+    }
+    uint8_t link = b->aux_fresh && m->panel_fresh &&
+                   (autonomous || (m->page == UI_DRIVE && !b->ground_enabled));
     *steer = 0;
     if (b->app == SKY_APP_RUN)
     {
         m->running = 1;
         m->armed = m->manual = m->count = 0;
         if (!keys) { m->start_held = 0; }
-        if (!b->aux_fresh || m->page != UI_DRIVE ||
-            (keys && (!m->start_held || keys != SKY_KEY_DRIVE))) { b->press_pending = 1; }
+        if (!link || (keys && (!m->start_held || keys != SKY_KEY_DRIVE)))
+        {
+            b->press_pending = 1;
+            if (!link && b->trial.active) { b->trial.result = TRIAL_LINK; }
+            else if (!link && b->timed_enabled) { b->timer = TIMER_LINK; }
+        }
         return;
     }
     if (m->running)
     {
         m->running = m->start_held = m->armed = m->count = b->press_pending = 0;
     }
-    sky_panel_stamp_t ack;
-    if (!b->aux_fresh || missed || m->page != UI_DRIVE || (keys & (keys - 1u)) ||
-        !sky_panel_ack_read(&g_sky_shared.panel_ack, &ack) ||
-        ack.generation != m->generation || sky_age_us(now, ack.time_us) >= 500000u)
+    if (!link || missed || (keys & (keys - 1u)))
     {
         b->press_pending = m->manual = m->armed = m->count = 0;
         return;
@@ -93,7 +130,7 @@ static void drive_keys(sky_bench_t *b, uint32_t now, uint8_t missed, uint8_t *st
         {
             m->armed = 0;
             if (keys == SKY_KEY_DRIVE) { b->press_pending = m->start_held = 1; }
-            else if (!b->ground_enabled && (keys == SKY_KEY_LEFT || keys == SKY_KEY_RIGHT))
+            else if (!autonomous && (keys == SKY_KEY_LEFT || keys == SKY_KEY_RIGHT))
             { m->manual = keys; }
         }
     }
@@ -102,6 +139,8 @@ static void drive_keys(sky_bench_t *b, uint32_t now, uint8_t missed, uint8_t *st
 
 static void enter_fault(sky_bench_t *bench, uint32_t now_us)
 {
+    if (sky_trial_selected(bench)) { sky_trial_fault(bench); }
+    else if (bench->timed_enabled) { bench->timer = TIMER_FAULT; }
     bench->app = sky_app_step(bench->app, (sky_app_events_t){ .fault = 1u });
     bench->press_pending = 0u;
     bench->key_armed = 0u;
@@ -173,11 +212,24 @@ void sky_bench_init(sky_bench_t *bench)
     report(bench, now_us);
 }
 
+void sky_bench_enable_timer(sky_bench_t *b)
+{
+    b->timed_enabled = 1u;
+    b->menu.timed = (sky_timed_config_t)SKY_TIMED_DEFAULT;
+    sky_speed_set_target_rpm(&b->speed, b->menu.timed.rpm);
+}
+
 void sky_bench_enable_ground_run(sky_bench_t *bench, const sky_ground_run_config_t *cfg)
 {
+    bench->timed_enabled = 0u;
     bench->ground_config = *cfg;
     bench->ground_run = (sky_ground_run_t){0};
     bench->ground_enabled = 1u;
+    if (!bench->menu.enabled)
+    {
+        bench->menu.trial = (sky_trial_config_t)SKY_TRIAL_DEFAULT;
+        bench->menu.trial.mode = TRIAL_FULL;
+    }
     bench->waypoint.enabled = 0u;
     sync_navigation(bench);
     bench->heading_ctrl.enabled = 0u;
@@ -228,35 +280,36 @@ static void sample_steering(sky_steer_keys_t *keys, uint8_t pressed)
     }
 }
 
-static void ground_control(sky_bench_t *bench, sky_app_events_t *events,
-                           uint8_t press, uint8_t steering, uint32_t now_us)
+/* Only CPU0 authorizes a run. read_aux freezes this copy from start to stop. */
+static void timed_control(sky_bench_t *b, sky_app_events_t *events, uint32_t now)
 {
-    sky_ground_observation_t obs;
-    const sky_ground_observation_t *view =
-        sky_ground_obs_read(&g_sky_shared.ground_obs, &obs) ? &obs : 0;
-    sky_ground_run_t *run = &bench->ground_run;
-    const sky_attitude_t *att = &bench->attitude;
-    uint8_t imu_valid = att->valid && sky_fresh_ms(now_us, att->t_sample_us, SKY_AGE_CONTROL_MS);
-    uint8_t ready = sky_ground_run_ready(&bench->ground_config, view, now_us, imu_valid);
-    events->start = press && !steering && ready && bench->app == SKY_APP_STANDBY &&
-                    bench->motor.state == SKY_BLDC_IDLE;
-    events->stop = bench->app == SKY_APP_RUN && (press || steering);
-    if (events->stop)
+    const sky_timed_config_t *cfg = &b->menu.timed;
+    uint8_t valid = cfg->rpm >= SKY_TIMED_MIN_RPM && cfg->rpm <= SKY_TIMED_MAX_RPM &&
+                    cfg->rpm <= SKY_SPEED_MAX_RPM && cfg->rpm % SKY_TIMED_STEP_RPM == 0u &&
+                    cfg->ms >= SKY_TIMED_MIN_MS && cfg->ms <= SKY_TIMED_MAX_MS &&
+                    cfg->ms % SKY_TIMED_STEP_MS == 0u;
+    uint8_t fast = b->feedback.valid && b->feedback.rpm > SKY_TIMED_TRIP_RPM;
+    if (b->app == SKY_APP_RUN)
     {
-        sky_ground_run_stop(run, SKY_GROUND_CANCELLED);
+        if (!valid || b->speed.target_rpm != cfg->rpm) { b->timer = TIMER_FAULT; }
+        else if (fast) { b->timer = TIMER_FAST; }
+        else if (events->stop && b->timer != TIMER_LINK) { b->timer = TIMER_KEY; }
+        else if (sky_age_us(now, b->timed_start_us) >= (uint32_t)cfg->ms * 1000u) { b->timer = TIMER_DONE; }
+        if (b->timer != TIMER_RUN) { events->stop = 1u; }
+        return;
     }
-    else if ((bench->app == SKY_APP_RUN && !bench->gate.fault) || events->start)
+    sky_speed_set_target_rpm(&b->speed, valid ? cfg->rpm : 0u);
+    if (events->start)
     {
-        if (events->start) { *run = (sky_ground_run_t){0}; }
-        sky_ground_run_step(run, &bench->ground_config, view, now_us,
-                            imu_valid, att->yaw_ref, att->yaw_cdeg);
-        if (run->phase == SKY_GROUND_STOPPED)
+        if (!valid || fast)
         {
-            sky_gate_ground_fault(&bench->gate, now_us);
+            events->start = 0u;
+            b->timer = fast ? TIMER_FAST : TIMER_FAULT;
+            return;
         }
-        events->finished = run->phase == SKY_GROUND_FINISHED;
+        b->timed_start_us = now;
+        b->timer = TIMER_RUN;
     }
-    sky_speed_set_target_rpm(&bench->speed, run->rpm);
 }
 
 static uint8_t control_step(sky_bench_t *bench, uint32_t now_us, uint8_t steering)
@@ -269,9 +322,10 @@ static uint8_t control_step(sky_bench_t *bench, uint32_t now_us, uint8_t steerin
 
     events.ready = sky_time_ready() && bench->motor.state != SKY_BLDC_DISABLED && bench->servo.ready;
     sky_waypoint_t *wp = &bench->waypoint;
-    if (bench->ground_enabled)
+    if (sky_trial_selected(bench))
     {
-        ground_control(bench, &events, press, steering, now_us);
+        uint8_t action = steering ? bench->app == SKY_APP_RUN : press;
+        sky_trial_control(bench, &events, action, now_us);
     }
     else
     {
@@ -288,6 +342,7 @@ static uint8_t control_step(sky_bench_t *bench, uint32_t now_us, uint8_t steerin
         bench->nav_switch_stop = 0u;
         events.start = press && bench->app == SKY_APP_STANDBY && bench->motor.state == SKY_BLDC_IDLE &&
                        bench->speed.target_rpm != 0u && wp->ready;
+        if (bench->timed_enabled) { timed_control(bench, &events, now_us); }
     }
     if (events.start)
     {
@@ -307,8 +362,13 @@ static uint8_t control_step(sky_bench_t *bench, uint32_t now_us, uint8_t steerin
         events.reset = bench->motor.state == SKY_BLDC_IDLE;
     }
     events.fault = gate->fault != SKY_FAULT_NONE;
+    if (events.reset)
+    {
+        bench->timer = TIMER_IDLE;
+        bench->trial.result = TRIAL_READY;
+    }
     bench->app = sky_app_step(bench->app, events);
-    if (bench->app == SKY_APP_RUN)
+    if (bench->app == SKY_APP_RUN && !(bench->trial.active && bench->menu.trial.mode == TRIAL_STEER))
     {
         sky_speed_step(&bench->speed, now_us, bench->feedback.valid, bench->feedback.rpm,
                        bench->motor.duty_pm);
@@ -361,6 +421,17 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     if (bench->app == SKY_APP_RUN)
     {
         sky_gate_check_speed(&bench->gate, now_us, &bench->speed, &bench->feedback);
+        /* Latch even a short excursion between the 10 ms control updates. */
+        if (bench->trial.active && bench->feedback.valid && bench->feedback.rpm > bench->menu.trial.max_rpm)
+        {
+            bench->trial.result = TRIAL_FAST;
+            sky_gate_ground_fault(&bench->gate, now_us);
+        }
+        else if (!bench->trial.active && bench->timed_enabled && bench->feedback.valid &&
+                 bench->feedback.rpm > SKY_TIMED_TRIP_RPM)
+        {
+            bench->timer = TIMER_FAST;
+        }
     }
     if (!sky_fresh_ms(now_us, bench->gate.cmd.t_publish_us, SKY_AGE_CONTROL_MS))
     {
@@ -375,7 +446,7 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     if (bench->menu.enabled)
     {
         drive_keys(bench, now_us, periods > 1u, &steering);
-        s2 = bench->menu.page == UI_DRIVE && s2;
+        s2 = (bench->menu.page == UI_DRIVE || bench->menu.page == UI_AUTO_TEST) && s2;
     }
     else
     {
@@ -411,13 +482,16 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     sky_heading_update(&bench->heading, &bench->attitude, &bench->gps, now_us, allow_course);
 
     uint8_t due = sky_periodic_take(&bench->control_base_us, now_us, SKY_SPEED_PERIOD_US) != 0u;
-    if (bench->ground_enabled)
+    if (due && (bench->menu.enabled || bench->ground_enabled)) { sky_trial_observe(bench, now_us); }
+    if (sky_trial_selected(bench))
     {
         if (due)
         {
             uint8_t stop = control_step(bench, now_us, steering);
             int16_t request = bench->app == SKY_APP_RUN ? bench->ground_run.steer_pm : 0;
-            sky_gate_publish(&bench->gate, now_us, bench->app, stop, bench->speed.request_pm, request);
+            uint16_t drive = bench->trial.active && bench->menu.trial.mode != TRIAL_STEER ?
+                             bench->speed.request_pm : 0u;
+            sky_gate_publish(&bench->gate, now_us, bench->app, stop, drive, request);
         }
         apply_outputs(bench, now_us, previous);
         return;

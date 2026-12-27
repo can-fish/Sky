@@ -1,10 +1,13 @@
 #include "bldc_pwm_guard.h"
 
 /* Bench limits pending scope measurements. TIM2 uses CMU_CLK0 at 100 MHz.
- * Never convert an idle pin level to a duty. 1 per mille is ~96 ticks
- * after quantization on the TC377. The GTM motor period is 5000 ticks. */
-#define PERIOD_MIN       95000u
-#define PERIOD_MAX      105000u
+ * Hardware PWM can keep running after CPU0 stops. Require a change of
+ * carrier band from the 10 ms control task, including at constant speed. */
+#define SHORT_MIN        90000u
+#define SHORT_MAX        94000u
+#define LONG_MIN        106000u
+#define LONG_MAX        110000u
+#define HEARTBEAT_MS        25u
 #define DUTY_LOAD         5000u
 #define DUTY_LIMIT         400u
 #define TIMEOUT_MS           3u
@@ -29,11 +32,12 @@ void pwm_guard_init(volatile pwm_guard_t *g, uint32_t ticks_per_ms, uint32_t now
 {
     *g = (pwm_guard_t){0};
     g->last_service = now;
-    if (!ticks_per_ms || ticks_per_ms > UINT32_MAX / TIMEOUT_MS) {
+    if (!ticks_per_ms || ticks_per_ms > UINT32_MAX / HEARTBEAT_MS) {
         lock(g, PWM_FAULT_CLOCK, now);
         return;
     }
     g->timeout_ticks = ticks_per_ms * TIMEOUT_MS;
+    g->heartbeat_ticks = ticks_per_ms * HEARTBEAT_MS;
 }
 
 void pwm_guard_capture(volatile pwm_guard_t *g, uint32_t now, uint32_t period,
@@ -46,6 +50,9 @@ void pwm_guard_capture(volatile pwm_guard_t *g, uint32_t now, uint32_t period,
         /* First rising edge after DC low may include the whole idle gap. */
         g->phase = PWM_SYNC;
         g->last_edge = now;
+        g->last_change = now;
+        g->heartbeat_seen = 0u;
+        g->period = 0u;
         g->neutral = 0u;
         return;
     }
@@ -57,8 +64,13 @@ void pwm_guard_capture(volatile pwm_guard_t *g, uint32_t now, uint32_t period,
         lock(g, PWM_FAULT_CAPTURE, now);
         return;
     }
-    if (period < PERIOD_MIN || period > PERIOD_MAX) {
+    if (!((period >= SHORT_MIN && period <= SHORT_MAX) ||
+          (period >= LONG_MIN && period <= LONG_MAX))) {
         lock(g, PWM_FAULT_PERIOD, now);
+        return;
+    }
+    if (now - g->last_change >= g->heartbeat_ticks) {
+        lock(g, PWM_FAULT_HEARTBEAT, now);
         return;
     }
     /* Bound operands before multiplication. Allow 0.7..80.25 per mille
@@ -79,6 +91,10 @@ void pwm_guard_capture(volatile pwm_guard_t *g, uint32_t now, uint32_t period,
     }
     if (!neutral) { g->neutral = 0u; }
     else if (g->neutral < STOP_FRAMES) { ++g->neutral; }
+    if (g->period && (period >= LONG_MIN) != (g->period >= LONG_MIN)) {
+        g->last_change = now;
+        g->heartbeat_seen = 1u;
+    }
     g->last_edge = now;
     g->period = period;
     g->high = high;
@@ -131,5 +147,9 @@ uint16_t pwm_guard_service(volatile pwm_guard_t *g, uint32_t now, uint8_t enable
             lock(g, line_high ? PWM_FAULT_HIGH : PWM_FAULT_TIMEOUT, now);
         }
     }
-    return g->phase == PWM_ACTIVE ? g->request : 0u;
+    if ((g->phase == PWM_SYNC || g->phase == PWM_ACTIVE) &&
+        now - g->last_change >= g->heartbeat_ticks) {
+        lock(g, PWM_FAULT_HEARTBEAT, now);
+    }
+    return g->phase == PWM_ACTIVE && g->heartbeat_seen ? g->request : 0u;
 }
