@@ -1,4 +1,5 @@
 #include "bldc_pwm_guard.h"
+#include "bldc_pot.h"
 #include "sky_test.h"
 
 extern int pwm_pair_test(void);
@@ -145,7 +146,7 @@ static void test_capture_limits(void)
     CHECK(frame(&f, 90000u, 180u, 1u) == 10u, "inclusive minimum period");
     CHECK(frame(&f, 110000u, 220u, 1u) == 10u, "inclusive maximum period");
     CHECK(frame(&f, 90000u, 63u, 1u) == 3u, "inclusive minimum duty");
-    CHECK(frame(&f, FRAME, 7383u, 1u) == 400u, "inclusive maximum wire duty clamps to 80 per mille");
+    CHECK(frame(&f, FRAME, 13823u, 1u) == 750u, "inclusive maximum wire duty clamps to 150 per mille");
 
     const struct {
         uint32_t period;
@@ -159,7 +160,7 @@ static void test_capture_limits(void)
         { 110001u,          210u, 1u, PWM_FAULT_PERIOD },
         {   FRAME,            0u, 1u, PWM_FAULT_WIDTH },
         {   FRAME,           64u, 1u, PWM_FAULT_WIDTH },
-        {   FRAME,         7384u, 1u, PWM_FAULT_WIDTH },
+        {   FRAME,        13824u, 1u, PWM_FAULT_WIDTH },
         {   FRAME,         FRAME, 1u, PWM_FAULT_WIDTH },
         {   FRAME,    UINT32_MAX, 1u, PWM_FAULT_WIDTH },
         {   FRAME,          200u, 0u, PWM_FAULT_CAPTURE }
@@ -289,8 +290,33 @@ static void test_clock(void)
     locked(&f, PWM_FAULT_TIMEOUT, f.now);
 }
 
+static void test_adc_mode(void)
+{
+    bldc_pot_t p={0};
+    for (int i=0;i<120;i++) {
+        CHECK(!bldc_pot_step(&p,1,0,0,0,.6f),"high pot cannot arm");
+    }
+    CHECK(!bldc_pot_step(&p,1,1,0,0,0) && !p.armed,"no hot enable");
+    for (int i=0;i<100;i++) {
+        CHECK(!bldc_pot_step(&p,1,0,0,0,0),"wait for low pot");
+    }
+    CHECK(p.code==DD_ADC_WAIT,"ready for physical EN");
+    CHECK(!bldc_pot_step(&p,1,1,0,0,0) && p.armed,"arm only at zero");
+    for (unsigned i=1;i<500;i++) {
+        CHECK(bldc_pot_step(&p,1,1,0,0,1.0f)==(i>400 ? 400 : i),"slew and ceiling");
+    }
+    CHECK(!bldc_pot_step(&p,1,1,0,0,.04f),"zero stops immediately");
+    for(int i=0;i<4;i++) {
+        p=(bldc_pot_t){.armed=1,.duty=200};
+        CHECK(!bldc_pot_step(&p,i!=0,i!=1,i==2,i==3,.8f) && !p.armed,"immediate inhibit");
+        CHECK(!bldc_pot_step(&p,1,1,0,0,.8f),"cannot restart without rearm");
+    }
+    CHECK((int)DD_HEARTBEAT==(int)PWM_FAULT_HEARTBEAT,"diagnostic numbering");
+}
+
 int main(void)
 {
+    test_adc_mode();
     CHECK(pwm_pair_test() == 0, "paired TC377/TC264");
     printf("== TC264 PWM validation, timeout and re-authorization ==\n");
     test_arm_and_reauthorize();

@@ -76,7 +76,7 @@ static void report_front(sky_debug_t *d, uint32_t now)
 #if SKY_DL1B_ENABLED
     static const char *const names[] = {"WAIT","OK","BUS","ID","BOOT","TIMEOUT","RANGE"};
     sky_dl1b_sample_t s = { .status = DL1B_WAIT };
-    sky_front_latest_read(&g_sky_shared.front_latest, &s);
+    sky_front_get(&s);
     uint32_t age = now - s.front.t_capture_us;
     uint8_t stale = (s.status == DL1B_OK || s.status == DL1B_RANGE) && age > SKY_DL1B_MAX_AGE_US;
     append(d, " tof=");
@@ -84,6 +84,37 @@ static void report_front(sky_debug_t *d, uint32_t now)
     append(d, " front_mm=");
     if (s.front.valid && !stale && s.status == DL1B_OK) { number(d, s.front.distance_mm); }
     else { append(d, "NA"); }
+    if (s.status == DL1B_TIMEOUT)
+    {
+        append(d, " tof_diag="); append(d, sky_dl1b_stage(s.timeout_stage));
+        append(d, ","); number(d, s.polls);
+        if (!s.regs_ok) { append(d, ",BUS"); }
+        else
+        {
+            append(d, ","); number(d, s.mux);
+            append(d, ","); number(d, s.gpio);
+            append(d, ","); number(d, s.mode);
+            append(d, ","); number(d, s.stream);
+        }
+    }
+    if (!s.frame_history && !s.ready_count && !s.clear_state && !s.recovery && !s.reset_count) { return; }
+    append(d, " tof_seq=");
+    if (s.frame_history >= 2u) { number(d, s.prev_frame); } else { append(d, "NA"); }
+    append(d, ",");
+    if (s.frame_history) { number(d, s.current_frame); } else { append(d, "NA"); }
+    append(d, " tof_dup="); number(d, s.duplicate_count);
+    append(d, " tof_ready="); number(d, s.ready_count);
+    append(d, " tof_clr="); append(d, sky_dl1b_clear_bit(s.clear_state));
+    append(d, " tof_dt_us=");
+    if (s.frame_interval_us) { number(d, s.frame_interval_us); } else { append(d, "NA"); }
+    append(d, " tof_rec="); append(d, sky_dl1b_recovery(s.recovery));
+    append(d, " tof_mode="); number(d, s.run_mode);
+    append(d, " tof_raw="); number(d, s.raw_status);
+    append(d, " tof_rst="); number(d, s.reset_count);
+    append(d, " tof_xs=");
+    if (s.xs_held <= 1u) { number(d, s.xs_held); } else { append(d, "?"); }
+    append(d, ",");
+    if (s.xs_released <= 1u) { number(d, s.xs_released); } else { append(d, "?"); }
 #else
     (void)now;
     append(d, " tof=OFF front_mm=NA");

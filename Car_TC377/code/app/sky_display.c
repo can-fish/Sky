@@ -3,8 +3,15 @@
 #include "code/bsp/sky_dl1b.h"
 #include "code/common/sky_shared.h"
 #include "code/app/sky_app.h"
+#include "code/safety/sky_gate.h"
 #include "code/actuator/sky_bldc_feedback.h"
 #include <string.h>
+#define SKY_CONE_IMPLEMENTATION
+#include "code/common/sky_cones.h"
+static cone_box_t detections[CONE_MAX];
+static unsigned detected;
+static sky_scan_t cone_scan;
+static uint8_t scan_pending;
 
 #define ROWS 12u
 #define COLS 32u
@@ -36,6 +43,8 @@ volatile uint32_t g_sky_lcd_frames, g_sky_lcd_errors;
 #if defined(__TASKING__)
 #pragma section farbss "bss_cpu1"
 #endif
+static uint8_t playback[SV_BYTES];
+static uint32_t cached_id, drawing_id;
 static row_t rows[ROWS], old[ROWS];
 static uint16_t pixels[SKY_LCD_WIDTH];
 static uint8_t preview[SKY_CAMERA_HEIGHT][SKY_CAMERA_WIDTH];
@@ -88,6 +97,16 @@ static void tof(unsigned r, uint32_t now)
     uint8_t stale = (s->status == DL1B_OK || s->status == DL1B_RANGE) &&
                     now - s->front.t_capture_us > SKY_DL1B_MAX_AGE_US;
     label(r, 8, stale ? "过期" : NAME(state, s->status));
+    static const char *const recovery[] = {"", "L", "F", "B"};
+    label(r, 30, NAME(recovery, s->recovery));
+    if (s->status == DL1B_TIMEOUT)
+    {
+        label(r, 14, sky_dl1b_stage(s->timeout_stage));
+        label(r, 21, "P");
+        value(r, 22, s->polls, 1);
+        if (!s->regs_ok) { label(r, 25, "BUS"); }
+        return;
+    }
     value(r, 17, s->front.distance_mm, s->status == DL1B_OK && s->front.valid && !stale);
     label(r, 23, "毫米");
 #else
@@ -95,6 +114,22 @@ static void tof(unsigned r, uint32_t now)
     label(r, 8, "关闭");
 #endif
 }
+
+#if SKY_DL1B_ENABLED
+static void tof_diag(unsigned r)
+{
+    const sky_dl1b_sample_t *s = &panel.tof;
+    label(r, 0, "F"); value(r, 1, s->prev_frame, s->frame_history >= 2u);
+    label(r, 4, ">"); value(r, 5, s->current_frame, s->frame_history != 0u);
+    label(r, 9, "D"); value(r, 10, s->duplicate_count > 9999u ? 9999 : s->duplicate_count, 1);
+    if (s->duplicate_count > 9999u) { label(r, 14, "+"); }
+    label(r, 16, "R"); value(r, 17, s->ready_count > 9999u ? 9999 : s->ready_count, 1);
+    if (s->ready_count > 9999u) { label(r, 21, "+"); }
+    label(r, 23, "C"); label(r, 24, sky_dl1b_clear_bit(s->clear_state));
+    label(r, 26, "T"); value(r, 27, s->frame_interval_us / 1000u, s->frame_interval_us != 0u);
+    label(r, 30, "ms");
+}
+#endif
 
 static void trial_page(void)
 {
@@ -154,6 +189,18 @@ static void trial_page(void)
     if (c->mode <= TRIAL_STEER) { label(10, 16, "电机关闭"); }
 }
 
+static void driver_status(unsigned row,unsigned col,uint8_t code)
+{
+    static const char *const names[]={
+        "无状态回传","时钟异常","输入禁止","使能断开","捕获异常","周期异常","脉宽异常",
+        "起步序列错","信号中断","常高","服务超时","心跳异常",
+        "EN关闭","重置EN","PWM就绪","同步中","PWM已接收",
+        "过流保护","电压异常","温度过高","刹车输入","方向脚高",
+        "ADC请归零","ADC等待EN","ADC就绪","ADC输出","ADC输入冲突"
+    };
+    label(row,col,NAME(names,code));
+}
+
 static void compose(uint32_t now)
 {
     static const char *const app[] = {"启动","自检","待机","运行","完成","故障"};
@@ -171,9 +218,19 @@ static void compose(uint32_t now)
         rows[r].fg = r == 0 || r == 11 ? TEAL : WHITE;
         rows[r].bg = r == 0 || r == 11 ? STRIPE : DARK;
     }
+    sky_images_t *mail=&g_sky_images;
+    uint32_t posted=sky_load_acquire(&mail->posted);
+    if (posted!=cached_id)
+    {
+        memcpy(playback,mail->down,SV_BYTES);
+        cached_id=posted;
+        sky_store_release(&mail->consumed,posted);
+    }
+    detected=0;
+    drawing_id=0;
     was_live = live;
     live = 0;
-    if (!sky_panel_read(&g_sky_shared.panel, &panel) || now - panel.time_us > 300000u)
+    if (!sky_panel_get(&panel) || now - panel.time_us > 300000u)
     {
         label(0, 0, "显示数据超时");
         panel.generation = 0;
@@ -196,6 +253,30 @@ static void compose(uint32_t now)
         }
     }
 #endif
+    if (panel.tune.replay && (panel.page==UI_CAMERA || panel.page==UI_VISION))
+    {
+        live=panel.tune.replay==cached_id;
+        if (live)
+        {
+            memcpy(preview,playback,SV_BYTES);
+            drawing_id=cached_id;
+            cam.pixel_count=SV_BYTES;
+            cam.seq=cached_id;
+            cam.dropped=0;
+        }
+        cam_name="电脑回放";
+    }
+    if (live && (panel.page==UI_CAMERA || panel.page==UI_VISION) && panel.tune.model[0])
+    {
+        if (panel.tune.model[1]==2u)
+        {
+            memset(&cone_scan,0,sizeof(cone_scan));
+            scan_pending=1;
+        }
+        else { detected=cone_detect((const uint8_t *)preview,panel.tune.model,detections); }
+        label(10,0,"锥桶"); value(10,6,detected,1);
+        rows[10].fg=TEAL;
+    }
     label(0, 0, "凌空 / ");
     label(0, 8, NAME(titles, panel.page));
     label(0, 26, NAME(app, panel.app));
@@ -215,22 +296,33 @@ static void compose(uint32_t now)
         }
         label(9, 1, "S2 上移      S3 下移");
         label(10, 1, "S4 进入      S5 相机");
-        label(11, 1, "动力已锁定");
+        if (panel.timed_save == TIMED_SAVE_FAILED)
+        {
+            label(11, 1, "定时保存失败 仅本次有效");
+            rows[11].fg = AMBER;
+        }
+        else { label(11, 1, panel.timed_save == TIMED_SAVED ? "动力已锁定  定时已保存" : "动力已锁定"); }
     }
     else if (panel.page == UI_AUTO_SETUP || panel.page == UI_AUTO_TEST) { trial_page(); }
     else if (panel.page == UI_SETUP)
     {
         label(1, 1, panel.ground ? "自主模式已锁定" : "电机定时试车");
-        label(3, 3, "电机"); value(3, 12, panel.timed.rpm, 1); label(3, 18, "RPM");
-        label(5, 3, "时长"); value(5, 12, panel.timed.ms, 1); label(5, 18, "毫秒");
+        label(2, 3, "目标转速"); value(2, 16, panel.timed.rpm, 1); label(2, 22, "RPM");
+        label(3, 3, "试车时长"); value(3, 16, panel.timed.ms, 1); label(3, 22, "毫秒");
+        label(4, 3, "起步占空比"); value(4, 16, panel.timed.start_pct, 1); label(4, 22, "%");
+        label(5, 3, "最大占空比"); value(5, 16, panel.timed.max_pct, 1); label(5, 22, "%");
+        label(6, 3, "起步超时"); value(6, 16, panel.timed.timeout_ms, 1); label(6, 22, "毫秒");
+        label(7, 3, "超速停车"); value(7, 16, sky_timed_trip(panel.timed.rpm), 1); label(7, 22, "RPM");
         if (!panel.ground && panel.app == SKY_APP_STANDBY)
         {
-            unsigned r = panel.field ? 5 : 3;
+            unsigned r = 2u + panel.field % 5u;
             label(r, 1, ">"); rows[r].fg = DARK; rows[r].bg = TEAL;
             label(8, 1, "S2 增加      S3 减少");
-            label(9, 1, "S4 切换      S5 返回");
+            label(9, 1, "S4 切换      S5 保存返回");
         }
         else { label(9, 1, "已锁定       S5 返回"); }
+        static const char *const saves[] = { "默认值", "已保存", "待保存", "保存失败" };
+        label(10, 1, NAME(saves, panel.timed_save));
         label(11, 1, "动力已锁定");
     }
     else if (panel.page == UI_SENSORS)
@@ -238,17 +330,22 @@ static void compose(uint32_t now)
         label(1, 0, "相机"); label(1, 8, cam_name);
         label(2, 0, "IMU"); label(2, 8, NAME(imu, panel.imu));
         label(2, 18, "校准"); label(2, 24, NAME(cal, panel.cal));
-        label(3, 0, "横滚"); value(3, 6, panel.roll/100, panel.attitude);
-        label(3, 12, "俯仰"); value(3, 19, panel.pitch/100, panel.attitude);
-        label(4, 0, "航向"); value(4, 6, panel.yaw/100, panel.attitude); label(4, 12, "度");
-        label(5, 0, "GPS"); label(5, 8, NAME(gps, panel.gps)); label(5, 16, "卫星");
-        value(5, 21, panel.sats, panel.sats != 255);
-        label(6, 0, "地速"); value(6, 8, panel.speed_mm_s, panel.speed_valid); label(6, 18, "毫米/秒");
-        tof(7, now);
+        label(3, 0, "横滚"); value(3, 4, panel.roll/100, panel.attitude);
+        label(3, 10, "俯仰"); value(3, 14, panel.pitch/100, panel.attitude);
+        label(3, 20, "航向"); value(3, 24, panel.yaw/100, panel.attitude);
+        label(3, 29, "度");
+        label(4, 0, "GPS"); label(4, 8, NAME(gps, panel.gps)); label(4, 16, "卫星");
+        value(4, 21, panel.sats, panel.sats != 255);
+        label(5, 0, "地速"); value(5, 8, panel.speed_mm_s, panel.speed_valid); label(5, 18, "毫米/秒");
+        tof(6, now);
+#if SKY_DL1B_ENABLED
+        tof_diag(7);
+#endif
         label(8, 0, "电机"); label(8, 8, NAME(fb, panel.fb));
         value(8, 17, panel.rpm, panel.fb == SKY_FB_OK); label(8, 25, "RPM");
         label(9, 0, "转向"); value(9, 8, panel.pulse, panel.servo); label(9, 14, "微秒");
-        label(10, 0, "故障"); value(10, 8, panel.fault, 1);
+        label(10, 0, "故障"); value(10, 5, panel.fault, 1);
+        label(10,9,"驱动"); driver_status(10,14,panel.driver_diag);
         label(11, 0, "S4 姿态校准   S5 菜单");
     }
     else
@@ -257,7 +354,25 @@ static void compose(uint32_t now)
         label(1, 16, "188 X 80");
         if (!live) { label(4, 10, "暂无实时图像"); rows[4].fg = AMBER; }
         tof(7, now);
-        if (panel.page == UI_VISION)
+        if (panel.page == UI_VISION && !panel.vision_ok)
+        {
+            static const char *const fields[]={"模式","亮度","对比度","阈值","保存参数","退出回放"};
+            static const char *const modes[]={"原图","灰度","二值"};
+            static const char *const saves[]={"未保存","已保存","保存失败"};
+            unsigned f=panel.field;
+            const uint8_t *v=panel.tune.param;
+            label(2,0,">"); label(2,2,NAME(fields,f));
+            if (!f) { label(2,10,NAME(modes,v[0])); }
+            else if (f<4) { value(2,10,(int)v[f]-(f==1?100:0),1); }
+            label(2,20,NAME(saves,panel.tune.save));
+            memset(rows[7].text,0,sizeof(rows[7].text));
+            label(7,0,NAME(modes,v[0])); label(7,7,"亮度"); value(7,12,(int)v[1]-100,1);
+            label(7,18,"对比度"); value(7,25,v[2],1);
+            label(8,0,"阈值"); value(8,6,v[3],1);
+            label(9,0,f>=4 ? "S2 确认" : "S2 增加    S3 减少");
+            label(11,0,"S4 切换    S5 菜单");
+        }
+        else if (panel.page == UI_VISION)
         {
             static const char *const views[] = {"通路","接近入口","越野通过","锥桶穿绕","出区",
                 "地面绕行","绕行出口","大桶","返程","终点"};
@@ -271,9 +386,13 @@ static void compose(uint32_t now)
         else if (panel.page == UI_CAMERA)
         {
             label(2, 0, "像素"); value(2, 8, cam.pixel_count, 1);
+            if (!live && cam.status == SKY_CAMERA_BAD_FRAME)
+            {
+                label(2, 16, "DMA LOST"); value(2, 26, cam.request_lost, 1);
+            }
             label(8, 0, "帧号"); value(8, 8, cam.seq, 1);
             label(9, 0, "丢帧"); value(9, 8, cam.dropped, 1);
-            label(11, 0, "S2/S3 传感器    S5 菜单");
+            label(11, 0, "S2/3传感器 S4视觉 S5菜单");
         }
         else
         {
@@ -291,11 +410,52 @@ static void compose(uint32_t now)
             label(8, 0, "目标"); value(8, 7, panel.target, 1);
             label(8, 13, "实测"); value(8, 18, panel.rpm, panel.fb == SKY_FB_OK); label(8, 26, "RPM");
             label(9, 0, "转向"); value(9, 7, panel.pulse, panel.servo); label(9, 13, "微秒");
-            if (!panel.ground) { label(10, 0, "待机 S3 左转  S4 右转"); }
+            if (!panel.ground && panel.app == SKY_APP_STANDBY) { label(9, 19, "S3左 S4右"); }
+            if (panel.fb!=SKY_FB_OK)
+            {
+                memset(rows[7].text,0,sizeof(rows[7].text));
+                label(7,0,"驱动当前");
+                driver_status(7,9,panel.driver_diag);
+            }
+            if (panel.fault == SKY_FAULT_FB_LOST)
+            {
+                static const char *const losses[] = { "未分类", "主控采样漏拍", "超过20毫秒无新测速",
+                    "方向脚变化", "测速转状态脉冲", "捕获错误", "脉宽或周期异常", "频率越界" };
+                memset(rows[8].text,0,sizeof(rows[8].text));
+                memset(rows[9].text,0,sizeof(rows[9].text));
+                label(8,0,"停车前"); value(8,7,panel.fault_rpm,1); label(8,14,"RPM");
+                label(9,0,"PWM"); value(9,4,panel.fault_pm,1); label(9,8,"/1000");
+                if (panel.fault_loss == SKY_LOSS_STATUS && panel.fault_driver_diag)
+                {
+                    label(9,14,"当时?");
+                    driver_status(9,20,panel.fault_driver_diag);
+                }
+                label(10,0,"测速丢失"); label(10,10,NAME(losses,panel.fault_loss));
+                rows[10].fg=AMBER;
+            }
+            else if (panel.fault)
+            {
+                label(10,0,panel.fault==SKY_FAULT_START_TIMEOUT ? "启动超时 当时" :
+                           panel.fault==SKY_FAULT_DIRECTION ? "方向异常 当时" : "故障时驱动");
+                driver_status(10,14,panel.fault_driver_diag);
+                rows[10].fg=AMBER;
+            }
+            else if (panel.pwm_rearm && !panel.ground && panel.app==SKY_APP_STANDBY)
+            {
+                label(10,0,"等待驱动板PWM就绪");
+                rows[10].fg=AMBER;
+            }
+            else if (!panel.ground)
+            {
+                label(10, 0, "起步"); value(10, 4, panel.timed.start_pct, 1); label(10, 6, "%");
+                label(10, 8, "最大"); value(10, 12, panel.timed.max_pct, 1); label(10, 14, "%");
+                label(10, 16, "超时"); value(10, 21, panel.timed.timeout_ms, 1); label(10, 26, "毫秒");
+            }
             label(11, 0, panel.ground ? "请用自主试车   S5 菜单" :
                   panel.app == SKY_APP_RUN ? "任意键停车" :
                   panel.app == SKY_APP_FAULT || panel.app == SKY_APP_FINISHED ?
-                  "S2 确认       S5 菜单" : "S2 启动       S5 菜单");
+                  "S2 确认       S5 菜单" : panel.pwm_rearm ?
+                  "关闭EN再使能   S5 菜单" : "S2 启动       S5 菜单");
             rows[11].fg = AMBER;
         }
     }
@@ -329,6 +489,27 @@ static void render_text(const row_t *r, unsigned y)
 
 uint8_t sky_display_poll(uint32_t now)
 {
+    /* Service the UART mailbox independently of the 15 Hz LCD refresh. */
+    sky_images_t *mail=&g_sky_images;
+    uint32_t request=mail->request;
+    if (request!=mail->captured)
+    {
+        request=sky_load_acquire(&mail->request);
+        mail->camera_seq=0;
+#if SKY_CAMERA_MODE == 2
+        sky_camera_diagnostics_t cam=g_sky_camera;
+        if (cam.status==SKY_CAMERA_FRAME_READY && now-cam.t_capture_us<=150000u &&
+            now-panel.time_us<=300000u && !panel.tune.replay &&
+            (panel.page==UI_CAMERA || panel.page==UI_VISION))
+        {
+            memcpy(mail->up,g_sky_camera_pixels[cam.latest_slot],SV_BYTES);
+            mail->camera_seq=cam.seq ? cam.seq : 1u;
+            mail->camera_dropped=cam.dropped;
+            mail->camera_us=cam.t_capture_us;
+        }
+#endif
+        sky_store_release(&mail->captured,request);
+    }
     if (!drawing)
     {
         if (g_sky_lcd_frames && now - started < 66667u) { return 0; }
@@ -336,6 +517,13 @@ uint8_t sky_display_poll(uint32_t now)
         compose(now);
         line = 0;
         drawing = 1;
+    }
+    if (scan_pending)
+    {
+        if (!cone_scan_step(&cone_scan,(const uint8_t *)preview,panel.tune.model,detections)) { return 1; }
+        scan_pending=0;
+        detected=cone_scan.count;
+        value(10,6,detected,1);
     }
     while (line < SKY_LCD_HEIGHT)
     {
@@ -354,7 +542,20 @@ uint8_t sky_display_poll(uint32_t now)
             for (unsigned x = 0; x < SKY_CAMERA_WIDTH; ++x)
             {
                 uint16_t g = preview[line - 60u][x];
+                if (panel.page==UI_VISION) { g=sky_adjust((uint8_t)g,panel.tune.param); }
                 pixels[66u + x] = ((g >> 3) << 11) | ((g >> 2) << 5) | (g >> 3);
+            }
+            for (unsigned k=0;k<detected;k++)
+            {
+                cone_box_t box=detections[k];
+                unsigned y=line-60u-box.y;
+                if (y>=box.h) { continue; }
+                unsigned left=66u+box.x,right=left+box.w-1u;
+                pixels[left]=pixels[right]=0x07e0u;
+                if (!y || y+1u==box.h)
+                {
+                    for (unsigned u=left;u<=right;u++) { pixels[u]=0x07e0u; }
+                }
             }
         }
         else { render_text(&rows[r], line % 20u); }
@@ -366,11 +567,12 @@ uint8_t sky_display_poll(uint32_t now)
         if (++line % 20u == 0) { old[r] = rows[r]; }
         return 1;
     }
+    sky_store_release(&g_sky_images.displayed,drawing_id);
     ++g_sky_lcd_frames;
     drawing = 0;
     sky_panel_stamp_t ack = { .generation = panel.generation, .time_us = panel.time_us,
                               .timed = panel.timed, .trial = panel.trial, .page = panel.page };
     ack.trial_ready = panel.app == SKY_APP_STANDBY && panel.block == TRIAL_READY;
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+    sky_panel_confirm(&ack);
     return 1;
 }

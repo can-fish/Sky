@@ -14,6 +14,11 @@ typedef enum {
 } sky_feedback_state_t;
 
 typedef enum {
+    SKY_LOSS_NONE, SKY_LOSS_GAP, SKY_LOSS_STALE, SKY_LOSS_DIR, SKY_LOSS_STATUS,
+    SKY_LOSS_CAPTURE, SKY_LOSS_WIDTH, SKY_LOSS_FREQ
+} sky_loss_t;
+
+typedef enum {
     SKY_DIR_UNKNOWN = 0,
     SKY_DIR_FORWARD,
     SKY_DIR_REVERSE
@@ -30,6 +35,9 @@ typedef struct {
     sky_feedback_state_t state;
     uint8_t valid;
     uint8_t last_dir_high;
+    uint8_t driver_diag, diag_candidate;
+    uint8_t loss;
+    uint32_t diag_us;
 } sky_bldc_feedback_t;
 
 void sky_bldc_feedback_init(sky_bldc_feedback_t *fb);

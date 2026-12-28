@@ -37,7 +37,11 @@
 #include "bldc_pwm_guard.h"
 #include "IfxStm.h"
 
+#include "bldc_pot.h"
 volatile pwm_guard_t pwm_in_guard;
+volatile uint8 driver_diag;
+static volatile uint8 edge_seen;
+static bldc_pot_t pot;
 
 uint16 pwm_in_duty;
 
@@ -48,6 +52,7 @@ IFX_INTERRUPT(gtm_pwm_in_isr, 0, GTM_PWM_IN_PRIORITY);
 void gtm_pwm_in_isr(void)
 {
     uint32 now = IfxStm_getLower(&MODULE_STM0);
+    edge_seen=1u;
     IfxGtm_Tim_In_update(&pwm_in_capture);
 
     // 仅处理本次捕获，禁止从引脚电平推断油门或沿用旧寄存器。
@@ -75,14 +80,37 @@ void pwm_input_step(void)
     }
     uint32 mask = interrupt_global_disable();
     uint8 enabled = !gpio_get_level(EN_PIN);
-    uint8 inhibit = motor_control.run_model != USER_INPUT ||
-                    motor_control.protect_state != NORMAL_RUN ||
-                    (enabled && motor_control.brake_pin_state) ||
-                    gpio_get_level(MOTOR_DIR_IN_PIN);
+    uint8 adc = motor_control.run_model == BOARD_POTENTIOMET;
+    uint8 dir = gpio_get_level(MOTOR_DIR_IN_PIN);
+    uint8 brake = enabled && motor_control.brake_pin_state;
+    uint8 blocked = motor_control.protect_state != NORMAL_RUN || brake || dir;
     uint8 high = gpio_get_level(MOTOR_PWM_IN_PIN);
-    pwm_in_duty = pwm_guard_service(&pwm_in_guard, IfxStm_getLower(&MODULE_STM0),
-                                    enabled, high, inhibit);
+    uint8 conflict = high || edge_seen;
+    edge_seen=0;
+    uint32 now=IfxStm_getLower(&MODULE_STM0);
+    uint32 elapsed=now-pwm_in_guard.last_service;
+    uint8 bad_service=!elapsed || elapsed>=pwm_in_guard.timeout_ticks;
+    uint16 remote = pwm_guard_service(&pwm_in_guard, now, enabled, high,
+                                      blocked || motor_control.run_model != USER_INPUT);
+    pwm_phase_t phase=pwm_in_guard.phase;
+    pwm_fault_t fault=pwm_in_guard.fault;
     interrupt_global_enable(mask);
+
+    uint16 local=bldc_pot_step(&pot,adc,enabled,blocked || bad_service ||
+                              fault==PWM_FAULT_CLOCK,conflict,adc_information.potentiometer_value);
+    pwm_in_duty=adc ? local : remote;
+
+    if (motor_control.protect_state==OVER_CURRENT) { driver_diag=DD_OVERCURRENT; }
+    else if (motor_control.protect_state==BETTERY_ERR) { driver_diag=DD_BATTERY; }
+    else if (motor_control.protect_state==OVERHEAT) { driver_diag=DD_HOT; }
+    else if (brake) { driver_diag=DD_BRAKE; }
+    else if (dir) { driver_diag=DD_DIR; }
+    else if (fault==PWM_FAULT_CLOCK) { driver_diag=DD_CLOCK; }
+    else if (adc) { driver_diag=pot.code; }
+    else if (!enabled) { driver_diag=DD_EN_OFF; }
+    else if (phase==PWM_LOCKED) { driver_diag=fault ? (uint8)fault : DD_REARM; }
+    else if (phase==PWM_READY) { driver_diag=DD_READY; }
+    else { driver_diag=remote ? DD_ACTIVE : DD_SYNC; }
 }
 
 //-------------------------------------------------------------------------------------------------------------------

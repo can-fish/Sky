@@ -66,7 +66,8 @@ void sky_gate_check_speed(sky_gate_t *gate, uint32_t now_us, const sky_speed_t *
         trip(gate, now_us, SKY_FAULT_FB_LOST);
     }
     else if (speed->mode == SKY_SPEED_START && !fb->valid &&
-             sky_age_us(now_us, speed->started_us) >= SKY_SPEED_START_TIMEOUT_MS * 1000u)
+             sky_age_us(now_us, speed->started_us) >=
+             (speed->timed_timeout_ms ? speed->timed_timeout_ms : SKY_SPEED_START_TIMEOUT_MS) * 1000u)
     {
         trip(gate, now_us, SKY_FAULT_START_TIMEOUT);
     }

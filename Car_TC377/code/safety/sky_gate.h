@@ -7,7 +7,7 @@
 #include "code/control/sky_speed.h"
 
 /* 仅适用于当前固定方向的六步台架。 */
-#define SKY_BENCH_MAX_PM 80u
+#define SKY_BENCH_MAX_PM 150u
 #if SKY_SPEED_MAX_PM > SKY_BENCH_MAX_PM
 #error "Speed output exceeds bench limit"
 #endif

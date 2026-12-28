@@ -34,8 +34,12 @@
 ********************************************************************************************************************/
 
 #include "bldc_motor_control.h"
+#include "IfxGtm_Atom.h"
+#include "../../Common/protocol/sky_driver_diag.h"
+extern volatile uint8 driver_diag;
 
 motor_struct motor_control;
+static volatile bldc_hall_t speed_hall;
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     电机转速信息输出引脚初始化
@@ -84,7 +88,7 @@ void phase_change_manage(void)
     // 3.电机转一圈需要换相的次数等于 电机极对数*6
     // 4.因此电机转速等于 模块时钟/单次换相时间/(电机极对数 * 6) * 60，这样可以得到电机每分钟的转速
 
-    speed_temp = (int32)bldc_shaft_rpm(commutation_time_save);
+    speed_temp = (int32)bldc_hall_edge(&speed_hall, commutation_time_save);
 
     // 电机反转的时候需要对速度取反
     if(FORWARD == motor_control.spin_dir)
@@ -105,7 +109,9 @@ void phase_change_manage(void)
 //-------------------------------------------------------------------------------------------------------------------
 void phase_change_time_check(void)
 {
-    if(system_getval_ms() >= BLDC_HALL_TIMEOUT_MS)
+    /* Keep the timer snapshot and timeout decision atomic with the SPE ISR. */
+    uint32 mask = interrupt_global_disable();
+    if (bldc_hall_expired(&speed_hall, system_getval()))
     {
         motor_control.motor_speed = 0;
 
@@ -115,6 +121,7 @@ void phase_change_time_check(void)
     {
         motor_control.run_state = MOTOR_RUN;
     }
+    interrupt_global_enable(mask);
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -179,14 +186,18 @@ void motor_speed_out(void)
 {
     motor_control.motor_speed_filter = bldc_speed_signal(motor_control.motor_speed);
 
-    if(motor_control.motor_speed_filter)
-    {
-        pwm_set_freq(MOTOR_SPEED_OUT_PIN, func_abs(motor_control.motor_speed_filter), 5000);           // 频率更改函数并未在开源库中写入 需要使用的同学自行将此函数更新到开源库
-    }
-    else
-    {
-        pwm_set_freq(MOTOR_SPEED_OUT_PIN, 1000, 0);
-    }
+    /* P21.4 / ATOM1 CH2. Stage both compares before allowing a period
+       boundary to transfer either one. Never mix speed and status widths. */
+    uint8 status = driver_diag;
+    uint32 rpm_hz = (uint32)func_abs(motor_control.motor_speed_filter);
+    uint32 hz = rpm_hz ? rpm_hz : driver_diag_hz(status);
+    uint32 period = 100000000u / hz;
+    uint32 width = rpm_hz ? period / 2u : (status ? period / 5u : 0u);
+    Ifx_GTM_ATOM *atom = &MODULE_GTM.ATOM[1];
+    IfxGtm_Atom_Ch channel = (IfxGtm_Atom_Ch)2;
+    IfxGtm_Atom_Agc_enableChannelUpdate(&atom->AGC, channel, FALSE);
+    IfxGtm_Atom_Ch_setCompareShadow(atom, channel, period, width);
+    IfxGtm_Atom_Agc_enableChannelUpdate(&atom->AGC, channel, TRUE);
 }
 
 //-------------------------------------------------------------------------------------------------------------------

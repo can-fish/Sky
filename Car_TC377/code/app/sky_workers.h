@@ -35,11 +35,14 @@ void sky_meter_add(sky_meter_t *meter, unsigned core, uint32_t begin, uint32_t e
 
 typedef struct {
     sky_debug_t debug;
+    sky_tuning_t tune;
     sky_bench_t view;
     sky_menu_t menu;
     sky_aux_data_t out;
     uint32_t last_seq, last_missed;
 } sky_worker_t;
+uint8_t sky_vision_poll(sky_worker_t *w, uint32_t now);
+void sky_vision_key(sky_worker_t *w, uint8_t key);
 void sky_worker_init(sky_worker_t *w, uint32_t now);
 void sky_worker_gps(sky_worker_t *w, uint32_t now);
 void sky_worker_services(sky_worker_t *w, uint32_t now);

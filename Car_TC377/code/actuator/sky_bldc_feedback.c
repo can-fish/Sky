@@ -1,6 +1,7 @@
 #include "code/actuator/sky_bldc_feedback.h"
 #include "code/bsp/sky_speed_capture.h"
 #include "code/common/sky_stamp.h"
+#include "../../../Common/protocol/sky_driver_diag.h"
 
 /* V0.4 台架判据，待用独立测速标定。TC264 正常 SPDOUT 是 50% 占空比。 */
 #define FB_MAX_AGE_MS   20u
@@ -30,9 +31,15 @@ void sky_bldc_feedback_poll(sky_bldc_feedback_t *fb, uint32_t now_us, uint32_t p
     }
 
     sky_speed_capture_t raw = sky_speed_capture_read();
+    fb->loss = SKY_LOSS_NONE;
+    if (periods>1u || !sky_fresh_ms(now_us,fb->diag_us,15u))
+    {
+        fb->driver_diag=fb->diag_candidate=0;
+    }
     if (periods > 1u)
     {
         /* 调度漏采后无法确认寄存器里的样本年龄。读出并丢弃，等后续新周期。 */
+        fb->loss = SKY_LOSS_GAP;
         invalidate(fb, SKY_FB_GAP);
         return;
     }
@@ -40,10 +47,12 @@ void sky_bldc_feedback_poll(sky_bldc_feedback_t *fb, uint32_t now_us, uint32_t p
     {
         if (!sky_fresh_ms(now_us, fb->t_sample_us, FB_MAX_AGE_MS))
         {
+            fb->loss = SKY_LOSS_STALE;
             invalidate(fb, SKY_FB_STALE);
         }
         else if (raw.dir_high != fb->last_dir_high)
         {
+            fb->loss = SKY_LOSS_DIR;
             invalidate(fb, SKY_FB_WAIT);
         }
     }
@@ -54,16 +63,31 @@ void sky_bldc_feedback_poll(sky_bldc_feedback_t *fb, uint32_t now_us, uint32_t p
     }
 
     uint32_t ticks = raw.period_ticks;
+    uint8_t code=raw.status==SKY_CAPTURE_NEW ?
+        driver_diag_decode(fb->clock_hz,ticks,raw.high_ticks) : 0u;
+    if (code)
+    {
+        /* Two matching captures, never renew a speed sample with a status pulse. */
+        fb->loss = SKY_LOSS_STATUS;
+        invalidate(fb,SKY_FB_WAIT);
+        fb->driver_diag=(code==fb->diag_candidate) ? code : 0u;
+        fb->diag_candidate=code;
+        fb->diag_us=now_us;
+        return;
+    }
+    fb->driver_diag=fb->diag_candidate=0;
     if (raw.status != SKY_CAPTURE_NEW || !ticks || ticks > 0xFFFFFFu ||
         raw.high_ticks >= ticks || raw.high_ticks * 10u < ticks * 4u ||
         raw.high_ticks * 10u > ticks * 6u)
     {
+        fb->loss = raw.status == SKY_CAPTURE_NEW ? SKY_LOSS_WIDTH : SKY_LOSS_CAPTURE;
         invalidate(fb, SKY_FB_BAD);
         return;
     }
     uint32_t hz = (fb->clock_hz + ticks / 2u) / ticks;
     if (hz < FB_MIN_HZ || hz > FB_MAX_HZ)
     {
+        fb->loss = SKY_LOSS_FREQ;
         invalidate(fb, SKY_FB_BAD);
         return;
     }

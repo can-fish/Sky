@@ -50,6 +50,7 @@ static uint8_t active;
 static void service(void)
 {
     uint32_t now = sky_time_us();
+    active |= sky_vision_poll(&worker, now);
     if (sky_periodic_take(&gps_base, now, SKY_GPS_POLL_US))
     {
         sky_worker_gps(&worker, now);
@@ -92,12 +93,13 @@ void core2_main(void)
         active = 0;
         service();
 #if SKY_DL1B_ENABLED
-        if (tof && sky_age_us(t, sensor.last_poll) >= 5000u)
+        if (tof && sky_age_us(t, sensor.last_poll) >= SKY_DL1B_POLL_US)
         {
             active = 1;
-            if (sky_dl1b_poll(&sensor, t))
+            /* Timestamp XS transitions after servicing UART, not before it. */
+            if (sky_dl1b_poll(&sensor, sky_time_us()))
             {
-                sky_front_latest_publish(&g_sky_shared.front_latest, &sensor.sample);
+                sky_front_post(&sensor.sample);
             }
         }
 #endif

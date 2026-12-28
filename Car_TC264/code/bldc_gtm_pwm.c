@@ -42,41 +42,42 @@ IFX_INTERRUPT (gtm_spe_isr, 0, SRC_SPE_INT_PRIO);
 
 void gtm_spe_isr(void)
 {
+    /* W1C: a bit-field write compiles to a read-modify-write and can
+       discard the simultaneous Hall event. Process one saved snapshot. */
+    Ifx_GTM_SPE_IRQ_NOTIFY pending;
+    pending.U = GTM_SPE0_IRQ_NOTIFY.U;
+    GTM_SPE0_IRQ_NOTIFY.U = pending.U & 0x1Fu;
+    uint8 hall = GTM_SPE0_CTRL_STAT.B.NIP;
     pattern_chk();
-    if (GTM_SPE0_IRQ_NOTIFY.B.SPE_RCMP)         // 旋转次数匹配中断
+    if (pending.B.SPE_RCMP)         // 旋转次数匹配中断
     {
-        GTM_SPE0_IRQ_NOTIFY.B.SPE_RCMP = 1;     // 写入1清除寄存器内容
 
         GTM_SPE0_CMP.B.CMP = (GTM_SPE0_CMP.B.CMP + REV_CNT_VAL) & 0xFFFFFF;     // 再次累加阈值
         spe_g.irqcnt.spe_rcmp++ ;
     }
 
-    if (GTM_SPE0_IRQ_NOTIFY.B.SPE_DCHG)         // 电机旋转方向变化
+    if (pending.B.SPE_DCHG)         // 电机旋转方向变化
     {
-        GTM_SPE0_IRQ_NOTIFY.B.SPE_DCHG = 1;
         spe_g.irqcnt.spe_dchg++;
         motor_dir_out();                        // 输出正确的旋转方向
     }
 
-    if (GTM_SPE0_IRQ_NOTIFY.B.SPE_PERR)         // 霍尔输入无效
+    if (pending.B.SPE_PERR)         // 霍尔输入无效
     {
-        GTM_SPE0_IRQ_NOTIFY.B.SPE_PERR = 1;
         spe_g.irqcnt.spe_perr++;
         spe0_pattern_cfg();                     // 重新配置SPE模块
     }
 
-    if (GTM_SPE0_IRQ_NOTIFY.B.SPE_BIS)          // 检测到输入信号反弹  跳跃信号 一次中断出现多次霍尔值改变
+    if (pending.B.SPE_BIS)          // 检测到输入信号反弹  跳跃信号 一次中断出现多次霍尔值改变
     {
-        GTM_SPE0_IRQ_NOTIFY.B.SPE_BIS = 1;
         spe_g.irqcnt.spe_bis++;
     }
 
-    if (GTM_SPE0_IRQ_NOTIFY.B.SPE_NIPD)         // 新的且正确的输入模式（换相）
+    if (pending.B.SPE_NIPD && !pending.B.SPE_PERR && !pending.B.SPE_BIS)         // 新的且正确的输入模式（换相）
     {
-        GTM_SPE0_IRQ_NOTIFY.B.SPE_NIPD = 1;
         spe_g.irqcnt.spe_nipd++;
         spe_g.hall_last = spe_g.hall_now;
-        spe_g.hall_now  = GTM_SPE0_CTRL_STAT.B.NIP;     // 读取霍尔值
+        spe_g.hall_now  = hall;     // 读取霍尔值
         phase_change_manage();                          // 换相处理  计算速度
     }
 }

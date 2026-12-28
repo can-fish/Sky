@@ -1,6 +1,8 @@
 #include "code/app/sky_workers.h"
 #include "code/common/sky_stamp.h"
 
+#include "code/app/sky_vision_link.inc"
+
 void sky_meter_add(sky_meter_t *m, unsigned core, uint32_t begin, uint32_t end, uint8_t work)
 {
     uint32_t duration = sky_age_us(end, begin);
@@ -27,6 +29,13 @@ void sky_worker_init(sky_worker_t *w, uint32_t now)
                             .trial = SKY_TRIAL_DEFAULT };
     w->out = (sky_aux_data_t){ .time_us = now, .page = UI_CAMERA, .generation = 1,
                                .timed = SKY_TIMED_DEFAULT, .trial = SKY_TRIAL_DEFAULT };
+    sv_init(w);
+    uint32_t word;
+    if (sky_timed_load(&word) && sky_timed_unpack(word, &w->menu.timed))
+    {
+        w->menu.timed_save = TIMED_SAVED;
+        w->out.timed = w->menu.timed;
+    }
     sky_debug_init(&w->debug);
     sky_gps_init(&w->out.gps, now);
     sky_aux_publish(&g_sky_links.aux, &w->out);
@@ -38,7 +47,7 @@ void sky_worker_gps(sky_worker_t *w, uint32_t now)
     if (!sky_fresh_ms(now, w->view.report_us, SKY_AGE_CONTROL_MS) &&
         !(sky_load_acquire(&g_sky_links.telemetry.middle) & SKY_SNAPSHOT_NEW))
     {
-        sky_debug_timeout(&w->debug, now);
+        if (!sv.session) { sky_debug_timeout(&w->debug, now); }
     }
     w->out.time_us = now;
     sky_aux_publish(&g_sky_links.aux, &w->out);
@@ -60,6 +69,7 @@ void sky_worker_services(sky_worker_t *w, uint32_t now)
             sky_aux_publish(&g_sky_links.aux, &w->out);
         }
     }
+    if (sv.session) { return; }
     sky_debug_poll(&w->debug, now, b->app, &b->gate, &b->motor,
                    &b->feedback, &b->servo, &b->speed, &b->angle,
                    &b->imu, &b->attitude, &w->out.gps, &b->heading,

@@ -77,6 +77,15 @@ typedef struct {
     sky_front_range_t front;
     sky_dl1b_status_t status;
     uint8_t raw_status;
+    /* Timeout snapshot only. polls counts READY reads within the deadline. */
+    uint8_t polls, timeout_stage, regs_ok, mux, gpio, mode, stream;
+    /* Frame diagnostics: counters are cumulative since driver startup. */
+    uint32_t duplicate_count, ready_count; /* READY asserted poll count, including VHV */
+    uint32_t reset_count; /* XS release attempts, including failed boots */
+    uint32_t frame_interval_us; /* 0 until two acknowledged frames in this run */
+    uint8_t prev_frame, current_frame, frame_history; /* 0, 1 or 2 streams seen */
+    uint8_t ready_level, clear_state, recovery, run_mode;
+    uint8_t xs_held, xs_released; /* P13.0 samples, 2 until measured */
 } sky_dl1b_sample_t;
 
 /* ---------- 融合状态（CPU2 → CPU0 最新快照，200 Hz 传播） ---------- */

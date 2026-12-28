@@ -36,7 +36,8 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
     CHECK(!pwm_guard_service(&rx, now, 1, 0, 0) && rx.phase == PWM_READY, "arm at idle");
 
     uint32_t next = now + offset, period = 100000u, high = 0u;
-    for (uint32_t ms = 0; ms < 180; ++ms) {
+    const uint32_t stop = freeze ? 140u : 900u;
+    for (uint32_t ms = 0; ms < stop + 40u; ++ms) {
         uint8_t run = ms < 60 || ms >= 90;
         uint32_t us = ms * 1000u;
         if (ms % 10 == 0 && (!freeze || ms < 140)) {
@@ -45,9 +46,9 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             gate.cmd.t_publish_us = us;
             ++gate.cmd.seq;
             gate.cmd.drive_mode = run ? SKY_DRIVE_ENABLED : SKY_DRIVE_DISABLED;
-            gate.cmd.drive_value = !run ? 0 : ms < 60 ? 2 * (int)(ms / 10 + 1) : freeze ? 6 : 80;
+            gate.cmd.drive_value = !run ? 0 : ms < 60 ? 2 * (int)(ms / 10 + 1) : freeze ? 6 : 150;
         }
-        if (ms == 140 && !freeze) { gate.fault = SKY_FAULT_FB_LOST; }
+        if (ms == stop && !freeze) { gate.fault = SKY_FAULT_FB_LOST; }
         if (!freeze || ms < 140) { sky_bldc_step(&tx, us, &gate); }
         now += 100000u;
         /* TIM captures the previous cycle at the next rising edge.
@@ -60,7 +61,10 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             next += period;
         }
         uint16_t out = pwm_guard_service(&rx, now, 1, 0, 0);
-        CHECK(out <= 400u, "TC264 bench ceiling");
+        CHECK(out <= 750u, "TC264 bench ceiling");
+        if (!freeze && ms >= 850u && ms < stop) {
+            CHECK(wire_pm == 150u && out >= 748u && !rx.fault, "15 percent reaches TC264");
+        }
         if ((ms >= 20 && ms < 60) || (ms >= 110 && ms < 140)) {
             CHECK(rx.phase == PWM_ACTIVE && out > 10u, "new ramp authorizes drive");
         }
@@ -73,7 +77,7 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             if (ms >= 158) {
                 CHECK(!out && rx.fault == PWM_FAULT_HEARTBEAT, "frozen carrier locks without signal loss");
             }
-        } else if (ms >= 143) {
+        } else if (ms >= stop + 3u) {
             CHECK(wire_pm == 0, "TC377 fault skips stop tail");
             CHECK(rx.fault == PWM_FAULT_TIMEOUT && out == 0, "lost PWM latches");
         }

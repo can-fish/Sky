@@ -115,10 +115,14 @@ static uint8_t read_register(uint8_t address, uint8_t reg, uint16_t *out)
 #include "Src/Std/IfxSrc.h"
 #include "IfxSrc_reg.h"
 
-#define FRAME_BYTES (SKY_CAMERA_WIDTH * SKY_CAMERA_HEIGHT)
+#include "sky_camera_frame.h"
+
+/* TREL is 14 bits. Reload without pausing, keep DADR bounded even if FV sticks high.
+ * The reload period differs from the ring size so TCOUNT detects a ring wrap. */
+#define RAW_RING 32768u
+#define DMA_PERIOD 12000u
 #define DMA_CH ((IfxDma_ChannelId)SKY_DMA_CAMERA)
 #define FV IfxScuEru_InputChannel_3
-#define LV IfxScuEru_InputChannel_6
 #define PCLK IfxScuEru_InputChannel_2
 #define GATE IfxScuEru_OutputChannel_0
 #define CAMERA_TIMEOUT_US 100000u
@@ -126,6 +130,7 @@ static uint8_t read_register(uint8_t address, uint8_t reg, uint16_t *out)
 #if defined(__TASKING__)
 #pragma section farbss "bss_cpu1"
 #endif
+IFX_ALIGN(32768) static uint8_t camera_raw[RAW_RING];
 uint8_t g_sky_camera_pixels[2][FRAME_BYTES + 1u];
 #if defined(__TASKING__)
 #pragma section farbss restore
@@ -155,8 +160,9 @@ static uint8_t update_register(uint8_t reg, uint16_t mask, uint16_t bits)
 static uint8_t configure_sensor(void)
 {
     /* 4x bin in both axes. Program both contexts so an active context B is also valid.
-     * 80 lines keeps byte transfers plus the overflow sentinel below the DMA count limit. */
-    return set_register(0x02, 84u) && set_register(0x03, SKY_CAMERA_HEIGHT * 4u) &&
+     * Use a multiple of four master clocks for deterministic horizontal blanking. */
+    return set_register(0x05, CAMERA_HBLANK) && set_register(0xCD, CAMERA_HBLANK) &&
+           set_register(0x02, 84u) && set_register(0x03, SKY_CAMERA_HEIGHT * 4u) &&
            set_register(0x04, SKY_CAMERA_WIDTH * 4u) && update_register(0x0D, 0x00CFu, 0x000Au) &&
            set_register(0xCA, 84u) && set_register(0xCB, SKY_CAMERA_HEIGHT * 4u) &&
            set_register(0xCC, SKY_CAMERA_WIDTH * 4u) && update_register(0x0E, 0x000Fu, 0x000Au) &&
@@ -170,20 +176,14 @@ static void setup_gate(void)
         IfxPort_setPinModeInput(&MODULE_P00, i, IfxPort_InputMode_noPullDevice);
     }
     IfxScuEru_clearInputChannelConfiguration(FV);
-    IfxScuEru_clearInputChannelConfiguration(LV);
     IfxScuEru_clearInputChannelConfiguration(PCLK);
     IfxScuEru_clearOutputChannelConfiguration(GATE);
     IfxScuEru_clearEventFlag(FV);
-    IfxScuEru_clearEventFlag(LV);
     IfxScuEru_initReqPin(&IfxScu_REQ3C_P02_0_IN, IfxPort_InputMode_pullDown);
-    IfxScuEru_initReqPin(&IfxScu_REQ6D_P11_10_IN, IfxPort_InputMode_pullDown);
     IfxScuEru_initReqPin(&IfxScu_REQ2B_P02_1_IN, IfxPort_InputMode_noPullDevice);
     IfxScuEru_enableRisingEdgeDetection(FV);
-    IfxScuEru_enableRisingEdgeDetection(LV);
     IfxScuEru_enableAutoClear(FV);
-    IfxScuEru_enableAutoClear(LV);
     IfxScuEru_setFlagPatternDetection(GATE, FV, TRUE);
-    IfxScuEru_setFlagPatternDetection(GATE, LV, TRUE);
     IfxScuEru_setInterruptGatingPattern(GATE, IfxScuEru_InterruptGatingPattern_patternMatch);
     IfxScuEru_connectTrigger(PCLK, IfxScuEru_InputNodePointer_0);
     IfxScuEru_enableRisingEdgeDetection(PCLK);
@@ -193,8 +193,7 @@ static void setup_gate(void)
 
 static void arm(uint32_t now)
 {
-    /* A complete frame leaves one transfer pending by design. DCH alone does not
-     * reload TCOUNT, so reset the channel before arming the next frame. */
+    /* Reset the address and reload counter between frames. */
     IfxDma_disableChannelTransaction(&MODULE_DMA, DMA_CH);
     IfxDma_resetChannel(&MODULE_DMA, DMA_CH);
     uint32_t start_ticks = (uint32_t)IfxStm_get(&MODULE_STM0);
@@ -214,7 +213,9 @@ static void arm(uint32_t now)
     IfxDma_setCircularBufferSourceLength(&MODULE_DMA, DMA_CH, 0u);
     IfxDma_setChannelDestinationIncrementStep(&MODULE_DMA, DMA_CH, IfxDma_ChannelIncrementStep_1,
         IfxDma_ChannelIncrementDirection_positive, IfxDma_ChannelIncrementCircular_none);
-    IfxDma_enableChannelInterrupt(&MODULE_DMA, DMA_CH);
+    MODULE_DMA.CH[DMA_CH].CHCFGR.B.CHMODE = 1u;
+    IfxDma_enableDestinationCircularBuffer(&MODULE_DMA, DMA_CH);
+    IfxDma_setCircularBufferDestinationLength(&MODULE_DMA, DMA_CH, 15u);
     IfxDma_enableChannelTransactionLostError(&MODULE_DMA, DMA_CH);
     writing_slot = (uint8_t)(g_sky_camera.latest_slot ^ 1u);
     armed_us = now;
@@ -222,9 +223,9 @@ static void arm(uint32_t now)
     IfxDma_clearChannelTransactionRequestLost(&MODULE_DMA, DMA_CH);
     IfxDma_clearChannelInterrupt(&MODULE_DMA, DMA_CH);
     IfxDma_setChannelSourceAddress(&MODULE_DMA, DMA_CH, (const void *)&MODULE_P00.IN.U);
-    dst_start = IFXCPU_GLB_ADDR_DSPR(1u, g_sky_camera_pixels[writing_slot]);
+    dst_start = IFXCPU_GLB_ADDR_DSPR(1u, camera_raw);
     IfxDma_setChannelDestinationAddress(&MODULE_DMA, DMA_CH, (void *)dst_start);
-    IfxDma_setChannelTransferCount(&MODULE_DMA, DMA_CH, FRAME_BYTES + 1u);
+    IfxDma_setChannelTransferCount(&MODULE_DMA, DMA_CH, DMA_PERIOD);
     if (read_pin(0u)) { return; }
     IfxSrc_clearRequest(&SRC_SCUERU0);
     IfxDma_enableChannelTransaction(&MODULE_DMA, DMA_CH);
@@ -250,12 +251,15 @@ uint8_t sky_mt9v03x_poll(void)
     IfxDma_disableChannelTransaction(&MODULE_DMA, DMA_CH);
     __dsync();
     uint32_t captured = IfxDma_getChannelDestinationAddress(&MODULE_DMA, DMA_CH) - dst_start;
-    uint8_t overflow = IfxDma_getChannelInterrupt(&MODULE_DMA, DMA_CH);
+    uint32_t remaining = IfxDma_getChannelTransferCount(&MODULE_DMA, DMA_CH);
+    g_sky_camera.raw_count = (uint16_t)captured;
     g_sky_camera.pixel_count = (uint16_t)captured;
-    if (frame_end && captured == FRAME_BYTES && !overflow &&
-        IfxDma_getChannelTransferCount(&MODULE_DMA, DMA_CH) == 1u &&
-        !IfxDma_getChannelTransactionRequestLost(&MODULE_DMA, DMA_CH))
+    g_sky_camera.request_lost = IfxDma_getChannelTransactionRequestLost(&MODULE_DMA, DMA_CH);
+    if (frame_end && !g_sky_camera.request_lost &&
+        remaining == DMA_PERIOD - captured % DMA_PERIOD &&
+        sky_camera_unpack(g_sky_camera_pixels[writing_slot], camera_raw, captured))
     {
+        g_sky_camera.pixel_count = FRAME_BYTES;
         g_sky_camera.latest_slot = writing_slot;
         g_sky_camera.t_capture_us = now;
         ++g_sky_camera.seq;

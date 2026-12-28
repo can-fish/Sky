@@ -5,6 +5,7 @@
 
 #define SCL 4u
 #define SDA 5u
+#define XS  0u /* P13.0, active low. INT is not connected. */
 #define ADDR 0x29u
 static uint32_t ticks;
 static void (*between_bytes)(void);
@@ -106,11 +107,25 @@ uint8_t sky_dl1b_read(uint16_t reg, uint8_t *data, unsigned n)
     return finish() && ok;
 }
 
+void sky_dl1b_xs_release(uint8_t release)
+{
+    /* Leave the high voltage to the module's pull-up. */
+    if (release) { IfxPort_setPinHigh(&MODULE_P13, XS); }
+    else { IfxPort_setPinLow(&MODULE_P13, XS); }
+}
+
+uint8_t sky_dl1b_xs_level(void)
+{
+    return IfxPort_getPinState(&MODULE_P13, XS) != 0;
+}
+
 uint8_t sky_dl1b_port_init(void (*service)(void))
 {
     between_bytes = service;
     ticks = (uint32_t)IfxStm_getTicksFromMicroseconds(&MODULE_STM0, 1u);
     if (!ticks || !service) { return 0; }
+    sky_dl1b_xs_release(1);
+    IfxPort_setPinModeOutput(&MODULE_P13, XS, IfxPort_OutputMode_openDrain, IfxPort_OutputIdx_general);
     level(SCL, 1);
     level(SDA, 1);
     IfxPort_setPinModeOutput(&MODULE_P33, SCL, IfxPort_OutputMode_openDrain, IfxPort_OutputIdx_general);

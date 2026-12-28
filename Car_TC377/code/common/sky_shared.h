@@ -39,11 +39,17 @@ typedef struct {
     sky_fused_t    fused;
     sky_drive_t    drive;
     sky_ground_obs_t ground_obs;
-    sky_front_latest_t front_latest;
-    sky_panel_t panel;
-    sky_panel_ack_t panel_ack;
 } sky_shared_t;
 
 extern sky_shared_t g_sky_shared;
+
+/* CPU2 owns both the sensor and its readers. Only panel data crosses to CPU1. */
+void sky_front_post(const sky_dl1b_sample_t *sample);
+int sky_front_get(sky_dl1b_sample_t *sample);
+void sky_panel_post(const sky_panel_data_t *data);
+int sky_panel_get(sky_panel_data_t *data);
+void sky_panel_confirm(const sky_panel_stamp_t *stamp);
+int sky_panel_confirm_pending(void);
+int sky_panel_get_confirmation(sky_panel_stamp_t *stamp);
 
 #endif /* CAR_CODE_COMMON_SKY_SHARED_H */

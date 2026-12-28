@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* Paired link: 920/1080 us, 1..80 per mille, fixed DIR low.
+/* Paired link: 920/1080 us, 1..150 per mille, fixed DIR low.
  * All timestamps are low STM ticks. Both entry points run on CPU0 and
  * must be serialized. Only the 1 ms service can release a duty request. */
 typedef enum {

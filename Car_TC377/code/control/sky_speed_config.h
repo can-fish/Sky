@@ -8,7 +8,7 @@
 #define SKY_SPEED_RAMP_RPM            50u  /* 每个控制周期，升降均适用 */
 #define SKY_SPEED_KP                0.01f  /* ‰ / rpm */
 #define SKY_SPEED_KI                0.08f  /* ‰ / (rpm · s) */
-#define SKY_SPEED_MAX_PM              80u  /* 仲裁另有独立的 80‰ 硬上限 */
+#define SKY_SPEED_MAX_PM              80u  /* 非定时模式上限 */
 #define SKY_SPEED_RISE_PM              2u  /* 每 10 ms 最多增加 2‰ */
 #define SKY_SPEED_START_MAX_PM        60u  /* 等待反馈时不进行积分 */
 #define SKY_SPEED_START_TIMEOUT_MS   600u

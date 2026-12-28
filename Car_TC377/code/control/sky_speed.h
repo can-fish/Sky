@@ -14,6 +14,7 @@ typedef struct {
     sky_speed_pi_t pi;
     sky_speed_mode_t mode;
     uint32_t started_us;
+    uint16_t timed_start_pm, timed_max_pm, timed_timeout_ms; /* Zero outside timed runs. */
     uint16_t target_rpm;   /* 用户设定，跨正常停车保留 */
     uint16_t ref_rpm;      /* 本周期已缓升的参考 */
     uint16_t request_pm;   /* 交给安全仲裁的占空比请求 */

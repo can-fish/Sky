@@ -54,7 +54,7 @@ display: test_display$(EXE)
 	./test_display$(EXE)
 
 DISPLAY_SRC := test_display.c $(CAR)/code/app/sky_display.c $(CAR)/code/common/sky_shared.c
-test_display$(EXE): $(DISPLAY_SRC) $(CAR)/code/common/sky_display.h $(CAR)/code/common/sky_trial.h \
+test_display$(EXE): $(DISPLAY_SRC) $(CAR)/code/common/sky_vision.h $(CAR)/code/common/sky_cones.h $(CAR)/code/common/sky_display.h $(CAR)/code/common/sky_trial.h \
                    $(CAR)/code/app/sky_lcd_font.inc $(CAR)/code/bsp/sky_st7789.h sky_test.h
 	$(CC) $(CFLAGS) $(INC) -o $@ $(DISPLAY_SRC)
 
@@ -138,7 +138,7 @@ BENCH_SRC := test_bench.c $(CAR)/code/app/sky_workers.c $(GPS_SRC) $(HEADING_C) 
              $(CAR)/code/bsp/sky_imu660ra.c $(CAR)/code/estimator/sky_imu.c $(ATT_C) mocks/imu660ra_mock.c \
              $(CAR)/code/app/sky_app.c $(GATE_C) $(CAR)/code/services/sky_debug.c \
              $(CAR)/code/actuator/sky_bldc_feedback.c $(CAR)/code/services/sky_log.c
-BENCH_HDR := $(PWM_GUARD)/bldc_speed_feedback.h $(CAR)/code/app/sky_workers.h mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/actuator/sky_bldc.h \
+BENCH_HDR := $(CAR)/code/app/sky_vision_link.inc $(CAR)/code/common/sky_vision.h $(CAR)/code/common/sky_cones.h $(PWM_GUARD)/bldc_speed_feedback.h $(CAR)/code/app/sky_workers.h mocks/IfxPort.h $(GPS_HDR) $(CAR)/code/app/sky_bench.h $(CAR)/code/actuator/sky_bldc.h \
              $(CAR)/code/app/sky_trial_control.h mocks/imu660ra_mock.h $(CAR)/code/bsp/sky_imu660ra_init.inc $(ATT_HDR) \
              $(wildcard $(CAR)/code/control/*.h) $(WP_HDR) $(CAR)/code/estimator/sky_geo.h \
              $(CAR)/code/actuator/sky_servo.h $(CAR)/code/actuator/sky_servo_config.h \
@@ -154,7 +154,7 @@ BENCH_HDR := $(PWM_GUARD)/bldc_speed_feedback.h $(CAR)/code/app/sky_workers.h mo
 bench: test_bench$(EXE)
 	./test_bench$(EXE)
 
-test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR)
+test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR) $(ROOT)/Common/protocol/sky_driver_diag.h
 	$(CC) $(CFLAGS) $(INC) -Imocks -I$(PWM_GUARD) -o $@ $(BENCH_SRC) -lm
 
 PWM_GUARD_SRC := test_pwm_guard.c pwm_pair.c $(PWM_GUARD)/bldc_pwm_guard.c $(CAR)/code/actuator/sky_bldc.c
@@ -165,7 +165,7 @@ PWM_GUARD_HDR := $(PWM_GUARD)/bldc_pwm_guard.h $(CAR)/code/actuator/sky_bldc.h \
 pwm_guard: test_pwm_guard$(EXE)
 	./test_pwm_guard$(EXE)
 
-test_pwm_guard$(EXE): $(PWM_GUARD_SRC) $(PWM_GUARD_HDR)
+test_pwm_guard$(EXE): $(PWM_GUARD_SRC) $(PWM_GUARD_HDR) $(PWM_GUARD)/bldc_pot.h $(ROOT)/Common/protocol/sky_driver_diag.h
 	$(CC) $(CFLAGS) $(INC) -I$(PWM_GUARD) -o $@ $(PWM_GUARD_SRC)
 
 ROUTE_SRC := $(CAR)/code/mission/sky_route.c $(CAR)/code/mission/sky_course.c

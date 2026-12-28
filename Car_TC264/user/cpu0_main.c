@@ -33,6 +33,9 @@
 * 2022-09-15       pudding            first version
 ********************************************************************************************************************/
 #include "zf_common_headfile.h"
+#include "bldc_pwm_guard.h"
+extern volatile pwm_guard_t pwm_in_guard;
+extern volatile uint8 driver_diag;
 #pragma section all "cpu0_dsram"
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
 
@@ -77,11 +80,17 @@ int core0_main(void)
     {
         // 此处编写需要循环执行的代码
 
-        printf("%f,%f,%f,%f,%f\r\n", (float)motor_control.motor_speed_filter,              // 电机当前转速
+        printf("%f,%f,%f,%f,%f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\r\n", (float)motor_control.motor_speed_filter,              // 电机当前转速
                                      (float)spe_g.speed.duty,                              // 设置占空比
                                      adc_information.current_bus_filter,                   // 母线电流(单位A)
                                      adc_information.battery_voltage,                      // 电池电压(单位V)
-                                     adc_information.motor_ntc_value);                     // 电机温度
+                                     adc_information.motor_ntc_value,
+                                     (unsigned)motor_control.run_model, (unsigned)motor_control.en_pin_state,
+                                     (unsigned)(adc_information.potentiometer_value*4096.0f),
+                                     (unsigned)driver_diag, (unsigned)pwm_in_guard.phase,
+                                     (unsigned)pwm_in_guard.fault, (unsigned)pwm_in_guard.accepted,
+                                     (unsigned)pwm_in_guard.period, (unsigned)pwm_in_guard.high,
+                                     (unsigned)pwm_in_guard.quiet, (unsigned)pwm_in_guard.heartbeat_seen);                     // 电机温度
 
         system_delay_ms(10);
         // 此处编写需要循环执行的代码

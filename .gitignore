@@ -50,6 +50,13 @@ Car_TC377/.ads/winIDEAWorkspaces/
 # 项目展示页（约定不进仓库）
 Sky-3D/
 
+tools/sky_vision/sky_cones.dll
+.skyenv/
+.skybuild/
+tools/sky_vision/dist/
+tools/sky_vision/captures/
+tools/sky_vision/datasets/
+__pycache__/
 # 编辑器 / 系统
 .vscode/
 *.bak

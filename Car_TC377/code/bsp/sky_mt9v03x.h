@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* 0 off; 1 read chip ID on I2C; 2 configure MT9V034 and capture using FV, LV and PCLK. */
+/* 0 off; 1 read chip ID on I2C; 2 configure MT9V034 and capture using P5 FV and PCLK. */
 #ifndef SKY_CAMERA_MODE
 #define SKY_CAMERA_MODE 2
 #endif
@@ -23,7 +23,8 @@ typedef enum {
 typedef struct {
     uint32_t seq, t_capture_us, dropped;
     uint16_t chip_id, pixel_count;
-    uint8_t address_7bit, status, latest_slot;
+    uint8_t address_7bit, status, latest_slot, request_lost;
+    uint16_t raw_count;
 } sky_camera_diagnostics_t;
 
 #if SKY_CAMERA_MODE

@@ -19,7 +19,7 @@ static uint8_t select_clock(Ifx_ASCLIN *uart, IfxAsclin_ClockSource source)
 
 uint8_t sky_asclin_init_8n1(Ifx_ASCLIN *uart, uint32_t baud)
 {
-    if (!baud || baud > 115200u) { return 0u; }
+    if (!baud || baud > 921600u) { return 0u; }
     uint32_t oversample_hz = baud * 16u;
     uint32_t freq = (uint32_t)IfxScuCcu_getAsclinFFrequency();
     if (freq < oversample_hz)

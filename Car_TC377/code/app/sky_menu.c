@@ -2,6 +2,7 @@
 #include "code/common/sky_shared.h"
 #include "code/common/sky_stamp.h"
 #include "code/bsp/sky_key.h"
+#include "code/bsp/sky_vision_store.h"
 
 void sky_menu_enable(sky_bench_t *b)
 {
@@ -10,12 +11,13 @@ void sky_menu_enable(sky_bench_t *b)
     sky_bench_enable_timer(b);
 }
 
-static void publish(const sky_bench_t *b, const sky_menu_t *m, uint32_t now)
+static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_t *tune, uint32_t now)
 {
     sky_panel_data_t p = {
         .time_us = now, .generation = m->generation,
         .page = m->page, .selected = m->selected,
         .timed = b->timer == TIMER_RUN ? b->menu.timed : m->timed,
+        .timed_save = m->timed_save,
         .trial = b->trial.active ? b->menu.trial : m->trial,
         .block = b->trial.block, .result = b->trial.result,
         .phase = b->ground_run.phase, .leg = b->ground_run.leg,
@@ -23,7 +25,10 @@ static void publish(const sky_bench_t *b, const sky_menu_t *m, uint32_t now)
         .vision_ok = b->trial.vision_ok, .view = b->trial.obs.view,
         .quality = b->trial.obs.quality, .path_x = b->trial.obs.path_x_mm,
         .path_y = b->trial.obs.path_y_mm,
-        .field = m->field, .timer = b->timer,
+        .driver_diag = b->feedback.driver_diag, .fault_driver_diag = b->fault_driver_diag,
+        .pwm_rearm = b->pwm_rearm,
+        .fault_loss = b->fault_loss, .fault_pm = b->fault_pm, .fault_rpm = b->fault_rpm,
+        .tune = *tune, .field = m->field, .timer = b->timer,
         .app = b->app, .fault = b->gate.fault, .ground = b->ground_enabled,
         .imu = b->imu.device.state, .cal = b->imu.cal, .attitude = b->attitude.valid,
         .roll = b->attitude.roll_cdeg, .pitch = b->attitude.pitch_cdeg, .yaw = b->attitude.yaw_cdeg,
@@ -54,8 +59,8 @@ static void publish(const sky_bench_t *b, const sky_menu_t *m, uint32_t now)
     }
     p.speed_valid = b->gps.fix.valid && b->gps.fix.speed_valid;
     /* Same CPU2 consumer as UART. Never give CPU1 direct access to front_latest. */
-    sky_front_latest_read(&g_sky_shared.front_latest, &p.tof);
-    sky_panel_publish(&g_sky_shared.panel, &p);
+    sky_front_get(&p.tof);
+    sky_panel_post(&p);
 }
 
 /* One event per press. Combinations require a complete release. */
@@ -110,7 +115,19 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
         if (event == SKY_KEY_RIGHT) { m->page = m->selected + 1u; }
         if (event == SKY_KEY_CALIBRATE) { m->page = UI_CAMERA; }
     }
-    else if (event == SKY_KEY_CALIBRATE) { m->page = UI_MENU; }
+    else if (event == SKY_KEY_CALIBRATE)
+    {
+        if (old == UI_SETUP && (m->timed_save == TIMED_DIRTY || m->timed_save == TIMED_SAVE_FAILED))
+        {
+            uint8_t ok = !missed && b->timed_enabled && b->app == SKY_APP_STANDBY &&
+                         b->motor.state == SKY_BLDC_IDLE && sky_timed_valid(&m->timed) &&
+                         sky_timed_save(sky_timed_pack(m->timed));
+            m->timed_save = ok ? TIMED_SAVED : TIMED_SAVE_FAILED;
+        }
+        m->page = UI_MENU;
+    }
+    else if (old == UI_CAMERA && event == SKY_KEY_RIGHT) { m->page = UI_VISION; }
+    else if (old == UI_VISION && event) { sky_vision_key(w,event); }
     else if (old == UI_AUTO_SETUP)
     {
         if (b->app == SKY_APP_STANDBY && b->motor.state == SKY_BLDC_IDLE && !b->trial.active)
@@ -122,13 +139,20 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     {
         if (b->timed_enabled && b->app == SKY_APP_STANDBY && b->motor.state == SKY_BLDC_IDLE)
         {
-            uint16_t *v = m->field ? &m->timed.ms : &m->timed.rpm;
-            uint16_t low = m->field ? SKY_TIMED_MIN_MS : SKY_TIMED_MIN_RPM;
-            uint16_t high = m->field ? SKY_TIMED_MAX_MS : SKY_TIMED_MAX_RPM;
-            uint16_t step = m->field ? SKY_TIMED_STEP_MS : SKY_TIMED_STEP_RPM;
-            if (event == SKY_KEY_RIGHT) { m->field ^= 1u; }
-            if (event == SKY_KEY_DRIVE && *v < high) { *v += step; }
-            if (event == SKY_KEY_LEFT && *v > low) { *v -= step; }
+            sky_timed_config_t *c = &m->timed;
+            uint16_t *v[] = { &c->rpm, &c->ms, &c->start_pct, &c->max_pct, &c->timeout_ms };
+            const uint16_t low[] = { SKY_TIMED_MIN_RPM, SKY_TIMED_MIN_MS, SKY_TIMED_MIN_PCT,
+                                     c->start_pct, SKY_TIMED_MIN_WAIT };
+            const uint16_t high[] = { SKY_TIMED_MAX_RPM, SKY_TIMED_MAX_MS,
+                                      c->max_pct < SKY_TIMED_START_PCT ? c->max_pct : SKY_TIMED_START_PCT,
+                                      SKY_TIMED_MAX_PCT, SKY_TIMED_MAX_WAIT };
+            const uint16_t step[] = { SKY_TIMED_STEP_RPM, SKY_TIMED_STEP_MS, 1u, 1u, SKY_TIMED_STEP_WAIT };
+            unsigned f = m->field % 5u;
+            uint16_t before = *v[f];
+            if (event == SKY_KEY_RIGHT) { m->field = (uint8_t)((f + 1u) % 5u); }
+            if (event == SKY_KEY_DRIVE && *v[f] < high[f]) { *v[f] += step[f]; }
+            if (event == SKY_KEY_LEFT && *v[f] > low[f]) { *v[f] -= step[f]; }
+            if (before != *v[f]) { m->timed_save = TIMED_DIRTY; }
         }
     }
     else if (old == UI_SENSORS && event == SKY_KEY_RIGHT) { ++w->out.calibration; }
@@ -137,6 +161,7 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     {
         m->page = old == UI_CAMERA ? UI_SENSORS : UI_CAMERA;
     }
+    if (m->page != UI_CAMERA && m->page != UI_VISION) { w->tune.replay=0; }
     if (old != m->page) { ++m->generation; m->armed = 0; m->field = 0u; }
     w->out.page = m->page;
     w->out.generation = m->generation;
@@ -145,7 +170,7 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     w->out.trial = m->trial;
     if (now - m->last_update >= 50000u || old != m->page)
     {
-        publish(b, m, now);
+        publish(b, m, &w->tune, now);
         m->last_update = now;
     }
 }

@@ -1,5 +1,6 @@
 #include "sky_test.h"
 #include "bldc_speed_feedback.h"
+#include "../../Common/protocol/sky_driver_diag.h"
 #include "IfxPort.h"
 #include "imu660ra_mock.h"
 #include "tau1201_mock.h"
@@ -104,6 +105,21 @@ sky_speed_capture_t sky_speed_capture_read(void)
     return result;
 }
 
+int sky_uart_read(uint8_t data[16]) { (void)data; return 0; }
+uint8_t sky_model_load(uint8_t p[8]) { (void)p; return 0; }
+uint8_t sky_model_save(const uint8_t p[8]) { (void)p; return 1; }
+static uint32_t stored_timed;
+static unsigned timed_writes, timed_fail;
+uint8_t sky_timed_save(uint32_t p)
+{
+    if (timed_fail) { return 0; }
+    ++timed_writes;
+    stored_timed = p;
+    return 1;
+}
+uint8_t sky_timed_load(uint32_t *p) { *p = stored_timed; return stored_timed != 0u; }
+uint8_t sky_vision_load(uint8_t data[4]) { (void)data; return 0; }
+uint8_t sky_vision_save(const uint8_t data[4]) { (void)data; return 1; }
 uint8_t sky_uart_init(void)
 {
     uart_len = uart_calls = 0u;
@@ -177,7 +193,7 @@ uint8_t sky_pwm_init(void)
 
 void sky_pwm_set_duty_pm(uint16_t duty_pm, uint8_t phase)
 {
-    CHECK(pwm_ok && duty_pm <= 80u, "PWM must be initialized and capped at 8%");
+    CHECK(pwm_ok && duty_pm <= 150u, "PWM must be initialized and capped at 15%");
     CHECK(phase <= 1u, "PWM heartbeat phase");
     if (pwm_pm != duty_pm) { ++writes; }
     pwm_pm = duty_pm;
@@ -212,6 +228,9 @@ static void boot(uint32_t t_us, uint8_t ready)
     steer_writes = 0u;
     memset(&g_sky_log_hub, 0, sizeof(g_sky_log_hub));
     memset(&g_sky_links, 0, sizeof(g_sky_links));
+    /* Simulated CPU2 has no sensor task to replace a previous test's snapshot. */
+    sky_dl1b_sample_t waiting = { .status = DL1B_WAIT };
+    sky_front_post(&waiting);
     sky_worker_init(&worker, now_us);
     sky_bench_init(&bench);
     sky_worker_services(&worker, now_us);
@@ -376,7 +395,7 @@ static void test_app_and_gate(void)
     sky_gate_publish(&gate, 10u, SKY_APP_RUN, 1u, 80u, 0);
     CHECK(!gate.cmd.drive_mode && !gate.cmd.drive_value, "stop vetoes a run request");
     sky_gate_publish(&gate, 20u, SKY_APP_RUN, 0u, 900u, 0);
-    CHECK(gate.cmd.drive_mode && gate.limited && gate.cmd.drive_value == 80, "bench cap");
+    CHECK(gate.cmd.drive_mode && gate.limited && gate.cmd.drive_value == 150, "bench cap");
     sky_gate_check(&gate, 20020u, 1u, 1u, 1u, 0u);
     CHECK(!gate.fault, "fresh through 20 ms");
     sky_gate_check(&gate, 20021u, 1u, 1u, 1u, 0u);
@@ -456,16 +475,17 @@ static void test_menu(void)
     ui_key(0, 30); ui_key(4, 100);
     CHECK(bench.menu.page == UI_DRIVE && steer_us == SKY_SERVO_CENTER_US, "enter does not steer");
     sky_panel_stamp_t old = { .generation = bench.menu.generation - 1u, .time_us = now_us, .page = UI_DRIVE };
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &old);
+    sky_panel_confirm(&old);
     ui_key(0, 30); ui_key(1, 50);
     CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "no fresh display ack");
     sky_panel_stamp_t ack = { .generation = bench.menu.generation, .time_us = now_us, .page = UI_DRIVE,
                               .timed = bench.menu.timed };
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+    sky_panel_confirm(&ack);
     ui_key(1, 50);
     CHECK(bench.app == SKY_APP_STANDBY, "held key after display recovery");
     ui_key(0, 30); ui_key(2, 70);
-    CHECK(steer_us < SKY_SERVO_CENTER_US, "manual steering only in drive page");
+    CHECK((SKY_SERVO_REVERSED ? steer_us > SKY_SERVO_CENTER_US : steer_us < SKY_SERVO_CENTER_US),
+          "manual steering only in drive page");
     ui_key(0, 60); ui_key(1, 50);
     CHECK(bench.app == SKY_APP_RUN, "separate S2 starts");
     ui_key(0, 30); ui_key(4, 60);
@@ -487,27 +507,46 @@ static void display_ack(void)
     sky_panel_stamp_t ack = { .generation = bench.menu.generation, .time_us = now_us,
                               .timed = bench.menu.timed, .page = bench.menu.page, .trial = bench.menu.trial,
                               .trial_ready = bench.trial.block == TRIAL_READY };
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+    sky_panel_confirm(&ack);
 }
 
 static void test_timed(void)
 {
-    boot(UINT32_MAX - 1600000u, 1u);
+    /* 90 ms into the ramp the shaft can already be above the 500 rpm reference. */
+    sky_speed_t s;
+    sky_speed_init(&s);
+    sky_speed_set_target_rpm(&s, 1500);
+    s.timed_start_pm = 60u;
+    s.timed_max_pm = 80u;
+    for (unsigned i = 0; i < 9; ++i)
+    {
+        sky_speed_step(&s, i * 10000u, 0, 0, i * 2u);
+    }
+    sky_speed_t fast = s;
+    sky_speed_step(&s, 90000u, 1, 900u, 18u);
+    CHECK(s.mode == SKY_SPEED_PI && s.request_pm == 18u && s.ref_rpm == 900u,
+          "timed handoff below target preserves actual duty");
+    sky_speed_step(&s, 100000u, 1, 900u, 18u);
+    CHECK(s.ref_rpm == 950u, "resume normal ramp after timed handoff");
+    sky_speed_step(&fast, 90000u, 1, 1700u, 18u);
+    CHECK(fast.request_pm < 18u && fast.ref_rpm <= fast.target_rpm,
+          "above target still reduces duty immediately");
+    boot(UINT32_MAX - 2800000u, 1u);
     sky_menu_enable(&bench);
     tap(8); tap(2); tap(2); tap(4);
-    CHECK(bench.menu.page == UI_SETUP && bench.menu.timed.rpm == 1200u &&
-          bench.menu.timed.ms == 1000u, "timed defaults");
-    for (unsigned i = 0; i < 4; ++i) { tap(1); }
-    CHECK(bench.menu.timed.rpm == 1500u, "RPM ceiling");
-    for (unsigned i = 0; i < 5; ++i) { tap(2); }
+    CHECK(bench.menu.page == UI_SETUP && bench.menu.timed.rpm == 1500u &&
+          bench.menu.timed.ms == 2000u, "timed defaults");
+    for (unsigned i = 0; i < 13; ++i) { tap(1); }
+    CHECK(bench.menu.timed.rpm == 2700u && sky_timed_trip(2700u) == 3000u, "RPM ceiling");
+    for (unsigned i = 0; i < 17; ++i) { tap(2); }
     CHECK(bench.menu.timed.rpm == 1100u && !writes, "RPM floor and no drive on setup");
-    tap(4); tap(2); tap(2);
+    tap(4); tap(2); tap(2); tap(2); tap(2);
     CHECK(bench.menu.timed.ms == 500u && !writes, "duration floor");
     tap(8); tap(2); tap(4);
     CHECK(bench.menu.page == UI_DRIVE && !writes, "separate drive page");
     sky_panel_stamp_t wrong = { .generation = bench.menu.generation, .time_us = now_us, .page = UI_DRIVE,
                                 .timed = SKY_TIMED_DEFAULT };
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &wrong);
+    sky_panel_confirm(&wrong);
     tap(1);
     CHECK(!writes && bench.app == SKY_APP_STANDBY, "display must confirm exact pair of settings");
     display_ack();
@@ -551,6 +590,123 @@ static void test_timed(void)
     speed_ms(48, 1200, 0);
     CHECK(bench.timer == TIMER_FAST && !pwm_pm && bench.app == SKY_APP_STANDBY,
           "overspeed cancels timed drive");
+    display_ack();
+    tap(1);
+    start = bench.timed_start_us;
+    sample_ms(350u, 0u);
+    CHECK(bench.timer == TIMER_RUN && pwm_pm == 60u, "default ramp reaches 6 percent before feedback");
+    while (now_us - start < 1999000u)
+    {
+        if ((now_us - start) % 100000u == 0u) { display_ack(); }
+        speed_ms(1, 1500, 0);
+        CHECK(bench.timer == TIMER_RUN, "valid feedback keeps default run active");
+    }
+    speed_ms(1, 1500, 0);
+    CHECK(bench.timer == TIMER_DONE && !bench.speed.request_pm, "default stops at 2000 ms");
+    sample_ms(40u, 0u);
+    display_ack();
+    tap(1);
+    start = bench.speed.started_us;
+    sample_ms(350u, 0u);
+    display_ack();
+    CHECK(bench.app == SKY_APP_RUN && now_us - start < 599000u, "new default start");
+    while (now_us - start < 599000u) { sample_ms(1u, 0u); }
+    CHECK(bench.app == SKY_APP_RUN && pwm_pm == 60u, "no early startup fault");
+    sample_ms(1u, 0u);
+    CHECK(bench.gate.fault == SKY_FAULT_START_TIMEOUT && !pwm_pm,
+          "no feedback cuts power at 600 ms despite longer timer");
+    uint32_t dt = capture_clock / driver_diag_hz(DD_TIMEOUT);
+    capture(dt, dt / 5u, 0, 0); capture(dt, dt / 5u, 0, 0);
+    CHECK(bench.pwm_rearm && bench.fault_driver_diag != DD_TIMEOUT,
+          "later driver timeout does not replace startup fault snapshot");
+    display_ack(); tap(1);
+    CHECK(bench.app == SKY_APP_STANDBY && bench.pwm_rearm, "S2 only acknowledges CPU0");
+    display_ack(); tap(1);
+    CHECK(!pwm_pm && bench.app == SKY_APP_STANDBY, "stale driver telemetry cannot release lock");
+    dt = capture_clock / driver_diag_hz(DD_READY);
+    capture(dt, dt / 5u, 0, 1); capture(dt, dt / 5u, 0, 1);
+    sample_ms(40u, 1u);
+    CHECK(!bench.pwm_rearm && !pwm_pm, "ready does not replay a held start");
+    display_ack(); tap(1);
+    CHECK(bench.app == SKY_APP_RUN && pwm_pm, "fresh start after receiver ready");
+
+    stored_timed = 0;
+    boot(0u, 1u);
+    sky_menu_enable(&bench);
+    tap(8); tap(2); tap(2); tap(4);
+    for (unsigned i = 0; i < 12; ++i) { tap(1); }
+    tap(4); tap(4); tap(1); tap(1); tap(1);
+    CHECK(bench.menu.timed.start_pct == 8u, "start bounded by maximum");
+    tap(2); tap(4); tap(2); tap(2);
+    CHECK(bench.menu.timed.max_pct == 7u, "maximum cannot fall below start");
+    tap(4); tap(1); tap(1); tap(1);
+    CHECK(bench.menu.timed.timeout_ms == 900u && !writes, "timeout edited while stationary");
+    tap(4); tap(8); tap(2); tap(4);
+    wrong = (sky_panel_stamp_t){ .generation = bench.menu.generation, .time_us = now_us,
+                                .page = UI_DRIVE, .timed = bench.menu.timed };
+    wrong.timed.timeout_ms = 600u;
+    sky_panel_confirm(&wrong);
+    tap(1);
+    CHECK(!writes && bench.app == SKY_APP_STANDBY, "reject stale timeout display");
+    display_ack(); tap(1);
+    start = bench.speed.started_us;
+    sample_ms(400u, 0u);
+    display_ack();
+    worker.menu.timed.timeout_ms = 500u;
+    while (now_us - start < 899000u) { sample_ms(1u, 0u); }
+    CHECK(bench.app == SKY_APP_RUN && pwm_pm == 70u, "custom ramp and frozen timeout");
+    sample_ms(1u, 0u);
+    CHECK(bench.gate.fault == SKY_FAULT_START_TIMEOUT && !pwm_pm, "custom timeout at 900 ms");
+
+    boot(0u, 1u);
+    sky_menu_enable(&bench);
+    tap(8); tap(2); tap(2); tap(2); tap(4);
+    worker.menu.timed = (sky_timed_config_t){2700u, 2000u, 7u, 5u, 800u};
+    ui_key(0, 40); display_ack(); tap(1);
+    CHECK(!pwm_pm && bench.app == SKY_APP_STANDBY, "reject inverted duty limits");
+    worker.menu.timed.start_pct = 3u;
+    ui_key(0, 40); display_ack(); tap(1);
+    sample_ms(200u, 0u);
+    CHECK(pwm_pm == 30u, "start endpoint independent of high target");
+    display_ack(); speed_ms(300u, 1100u, 0u);
+    CHECK(pwm_pm == 50u, "custom PI ceiling");
+    display_ack(); speed_ms(50u, 2600u, 0u);
+    CHECK(bench.timer == TIMER_RUN, "higher target does not trip old threshold");
+    speed_ms(50u, 3100u, 0u);
+    CHECK(bench.timer == TIMER_FAST && !pwm_pm && !bench.speed.timed_max_pm,
+          "new trip threshold stops motor and clears timed overrides");
+    stored_timed = 0;
+    timed_writes = 0;
+    boot(0u, 1u);
+    sky_menu_enable(&bench);
+    tap(8); tap(2); tap(2); tap(4);
+    tap(1); tap(4); tap(1); tap(4); tap(4);
+    for (unsigned i=0; i<8; ++i) { tap(1); }
+    tap(4); tap(1); tap(1); tap(1); tap(4); tap(4); tap(4);
+    for (unsigned i=0; i<7; ++i) { tap(1); }
+    sky_timed_config_t expected = {1600u, 2500u, 12u, 15u, 900u};
+    CHECK(sky_timed_equal(worker.menu.timed, expected) && !timed_writes, "edit expanded limits without flash writes");
+    tap(8);
+    CHECK(worker.menu.timed_save == TIMED_SAVED && timed_writes == 1, "save once on exit");
+    boot(0u, 1u);
+    sky_menu_enable(&bench);
+    CHECK(sky_timed_equal(worker.menu.timed, expected) && !pwm_pm, "restore five settings without starting");
+    tap(8); tap(2); tap(2); tap(4); tap(8);
+    CHECK(timed_writes == 1, "unchanged exit skips flash");
+    tap(2); tap(4); display_ack(); tap(1);
+    sample_ms(390u, 0u); display_ack(); sample_ms(260u, 0u);
+    CHECK(pwm_pm == 120u, "expanded open loop limit");
+    display_ack(); speed_ms(400u, 600u, 0u);
+    CHECK(pwm_pm == 150u, "expanded closed loop limit");
+    boot(0u, 1u); sky_menu_enable(&bench);
+    tap(8); tap(2); tap(2); tap(4); tap(1); timed_fail = 1; tap(8);
+    CHECK(worker.menu.timed_save == TIMED_SAVE_FAILED && stored_timed == sky_timed_pack(expected),
+          "save failure preserves last good settings");
+    timed_fail = 0;
+    stored_timed |= 1u << 31;
+    boot(0u, 1u);
+    CHECK(sky_timed_equal(worker.menu.timed, (sky_timed_config_t)SKY_TIMED_DEFAULT), "bad record defaults");
+    stored_timed = 0;
 }
 
 static void test_core_services(void)
@@ -570,7 +726,7 @@ static void test_core_services(void)
     CHECK(bench.menu.page == UI_SENSORS, "menu state returned to CPU0");
     ui_key(0, 60);
     sky_panel_data_t panel;
-    CHECK(sky_panel_read(&g_sky_shared.panel, &panel) && panel.page == UI_SENSORS &&
+    CHECK(sky_panel_get(&panel) && panel.page == UI_SENSORS &&
           panel.generation == bench.menu.generation, "CPU1 receives CPU2 menu generation");
 
     boot(0u, 1u);
@@ -599,7 +755,7 @@ static void test_core_services(void)
     sky_menu_enable(&bench);
     worker.menu.page = worker.out.page = UI_DRIVE;
     sky_panel_stamp_t ack = { .generation = 1, .time_us = now_us, .page = UI_DRIVE, .timed = SKY_TIMED_DEFAULT };
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &ack);
+    sky_panel_confirm(&ack);
     ui_key(0, 60); ui_key(1, 50);
     CHECK(bench.app == SKY_APP_RUN, "fresh drive page authorizes a local press");
     s2 = 0;
@@ -621,15 +777,34 @@ static void test_front_serial(void)
 #if SKY_DL1B_ENABLED
     sky_dl1b_sample_t s = { .front = { .distance_mm = 1234u, .valid = 1u,
         .t_capture_us = now_us }, .status = DL1B_OK };
-    sky_front_latest_publish(&g_sky_shared.front_latest, &s);
+    sky_front_post(&s);
     sample_ms(500u, 0u);
     CHECK(strstr(uart_text, "tof=OK front_mm=1234") &&
           strstr(uart_text, "tof=STALE front_mm=NA"), "range and stale range on UART");
     s.status = DL1B_BUS;
     s.front.valid = 0;
-    sky_front_latest_publish(&g_sky_shared.front_latest, &s);
+    sky_front_post(&s);
     sample_ms(300u, 0u);
     CHECK(strstr(uart_text, "tof=BUS front_mm=NA"), "no cached range on disconnect");
+    s.status = DL1B_TIMEOUT;
+    s.timeout_stage = DL1B_CAL;
+    s.polls = 39;
+    s.regs_ok = s.mux = 1;
+    s.gpio = 2;
+    s.mode = 64;
+    sky_front_post(&s);
+    sample_ms(300u, 0u);
+    CHECK(strstr(uart_text, "tof=TIMEOUT front_mm=NA tof_diag=CAL,39,1,2,64,0"),
+          "timeout stage, polls and register readback");
+    s.prev_frame = 7; s.current_frame = 7; s.frame_history = 2;
+    s.duplicate_count = 2; s.ready_count = 41; s.frame_interval_us = 80000;
+    s.clear_state = DL1B_CLEAR_ASSERTED; s.recovery = DL1B_REC_LIGHT;
+    s.reset_count = 3; s.xs_held = 0; s.xs_released = 1;
+    sky_front_post(&s);
+    sample_ms(300u, 0u);
+    CHECK(strstr(uart_text, "tof_seq=7,7 tof_dup=2 tof_ready=41 tof_clr=1 tof_dt_us=80000 tof_rec=LIGHT"),
+          "frame diagnostics and recovery stage on UART");
+    CHECK(strstr(uart_text, "tof_rst=3 tof_xs=0,1"), "hardware reset diagnostics on UART");
 #else
     CHECK(strstr(uart_text, "tof=OFF front_mm=NA"), "disabled ranging");
 #endif
@@ -672,13 +847,36 @@ static void test_serial(void)
    TC264's real conversion into the TC377 TIM decoder in both directions. */
 static void test_bds3650_feedback(void)
 {
-    const uint32_t rpm[] = { 600u, 1100u, 1200u, 1500u, 1800u, 2400u };
+    const uint32_t rpm[] = { 60u, 100u, 200u, 400u, 600u, 1100u, 1200u, 1500u, 1800u, 2400u };
     CHECK(POLEPAIRS == 2u && bldc_shaft_rpm(500000u) == 1000u,
           "5 ms Hall interval on a four-pole motor is 1000 shaft rpm");
-    CHECK(bldc_shaft_rpm(0u) == 0u && bldc_shaft_rpm(1100000u) == 0u &&
+    CHECK(bldc_shaft_rpm(0u) == 0u && bldc_shaft_rpm(9000000u) == 0u &&
           bldc_shaft_rpm(UINT32_MAX) == 0u, "zero and timed-out intervals do not report speed");
     CHECK(bldc_speed_signal(-1200) == -1140 && bldc_speed_signal(1200) == 1140,
           "1200 rpm gives 1140 Hz, direction on separate wire");
+    CHECK(bldc_shaft_rpm(1100000u) == 454u && bldc_shaft_rpm(1250000u) == 400u,
+          "real transitions remain measurable across the old 11 ms cutoff");
+    CHECK(bldc_speed_signal(bldc_shaft_rpm(8999999u)) == 52,
+          "slowest accepted Hall interval fits receiver frequency and freshness limits");
+    CHECK(bldc_shaft_rpm(400000u) == 1250u && bldc_shaft_rpm(800000u) == 625u,
+          "missed sector or one pair instead of two halves reported RPM");
+    for (unsigned pairs = 1; pairs <= 2; ++pairs)
+    {
+        boot(0, 1);
+        for (uint32_t actual = 1100; actual <= 3000; ++actual)
+        {
+            uint32_t hall = 1000000000u / (pairs * actual);
+            uint32_t hz = (uint32_t)bldc_speed_signal((int32_t)bldc_shaft_rpm(hall));
+            if (!hz) { CHECK(0, "unexpected zero output"); break; }
+            uint32_t atom = 100000000u / hz;
+            uint32_t ticks = (uint32_t)((uint64_t)atom * capture_clock / 100000000u);
+            capture(ticks, ticks/2u, 0, 0);
+            capture(ticks, ticks/2u, 0, 0);
+            uint32_t expected = actual * pairs / POLEPAIRS;
+            CHECK(bench.feedback.valid && bench.feedback.rpm + 1u >= expected &&
+                  bench.feedback.rpm <= expected + 1u, "full Hall-ATOM-TIM sweep within 1 RPM");
+        }
+    }
     for (unsigned direction = 0; direction < 2; ++direction)
     {
         boot(0, 1);
@@ -703,6 +901,17 @@ static void test_bds3650_feedback(void)
 static void test_feedback_measurements(void)
 {
     sky_bldc_feedback_t *fb = &bench.feedback;
+    boot(0,1);
+    for (unsigned code=1; code<DD_COUNT; code++) {
+        uint32_t ticks=100000000u/driver_diag_hz(code);
+        capture(ticks,ticks/5,0,0);
+        CHECK(!fb->valid && !fb->driver_diag,"single status is not speed or confirmed");
+        capture(ticks,ticks/5,0,0);
+        CHECK(!fb->valid && !fb->rpm && !fb->seq && fb->driver_diag==code,"driver status decoded");
+        CHECK(!driver_diag_decode(100000000u,ticks,ticks/2),"speed pulse cannot be status");
+    }
+    sample_ms(16u,0u);
+    CHECK(!fb->driver_diag,"stale status cleared");
     boot(UINT32_MAX - 12000u, 1u);
     sample_ms(5u, 0u);
     CHECK(!fb->valid && fb->state == SKY_FB_WAIT && fb->direction == SKY_DIR_UNKNOWN,
@@ -856,6 +1065,7 @@ static void test_speed_faults(void)
           steer_us != SKY_SERVO_CENTER_US, "PI and steering both active before dropout");
     sample_ms(20u, 0u);
     CHECK(pwm_pm && bench.feedback.valid, "feedback is fresh through 20 ms");
+    uint16_t before_loss = pwm_pm;
     sample_ms(1u, 0u);
     CHECK(bench.gate.fault == SKY_FAULT_FB_LOST && !pwm_pm && !bench.gate.cmd.drive_mode &&
           !bench.speed.ref_rpm && bench.speed.pi.integ == 0.0f && steer_us == SKY_SERVO_CENTER_US,
@@ -863,6 +1073,8 @@ static void test_speed_faults(void)
     speed_ms(100u, 2000u, 0u);
     CHECK(bench.app == SKY_APP_FAULT && !pwm_pm && strstr(uart_text, "fault=FB_LOST"),
           "no automatic re-entry on a valid speed");
+    CHECK(bench.fault_loss == SKY_LOSS_STALE && bench.fault_rpm == 1200u &&
+          bench.fault_pm == before_loss, "freeze speed and actual PWM before shutdown");
 
     boot(0u, 1u);
     sample_ms(20u, 0u);
@@ -886,6 +1098,14 @@ static void test_speed_faults(void)
     speed_ms(20u, 1200u, 0u);
     capture(52632u, 1000u, !SKY_SPEED_EXPECT_REVERSE, 0u);
     CHECK(bench.gate.fault == SKY_FAULT_FB_LOST && !pwm_pm, "malformed pulse vetoes PI immediately");
+    CHECK(bench.fault_loss == SKY_LOSS_WIDTH, "record pulse shape failure");
+
+    boot(0u, 1u);
+    sample_ms(20u, 0u); sample_ms(20u, 1u); speed_ms(20u, 1200u, 0u);
+    next_capture.status = SKY_CAPTURE_ERROR;
+    advance(1000u, 0u);
+    CHECK(bench.gate.fault == SKY_FAULT_FB_LOST && !pwm_pm &&
+          bench.fault_loss == SKY_LOSS_CAPTURE, "unresolved capture error cuts drive immediately");
 
     boot(0u, 1u);
     sample_ms(20u, 0u);
@@ -893,6 +1113,61 @@ static void test_speed_faults(void)
     speed_ms(20u, 1200u, 0u);
     advance(2000u, 0u);
     CHECK(bench.gate.fault == SKY_FAULT_FB_LOST && !pwm_pm, "missed capture never drives with stale PI");
+    CHECK(bench.fault_loss == SKY_LOSS_GAP, "record missed poll");
+
+    boot(0u, 1u);
+    sample_ms(20u, 0u); sample_ms(20u, 1u); speed_ms(20u, 1200u, 0u);
+    uint32_t t = capture_clock / driver_diag_hz(DD_ACTIVE);
+    capture(t,t/5u,!SKY_SPEED_EXPECT_REVERSE,0u);
+    CHECK(bench.gate.fault == SKY_FAULT_FB_LOST && !pwm_pm && bench.fault_loss == SKY_LOSS_STATUS &&
+          !bench.feedback.driver_diag && bench.fault_driver_diag == DD_ACTIVE,
+          "first status pulse cuts drive without claiming a confirmed diagnostic");
+    t = capture_clock / driver_diag_hz(DD_TIMEOUT);
+    capture(t,t/5u,0u,0u); capture(t,t/5u,0u,0u);
+    CHECK(bench.feedback.driver_diag == DD_TIMEOUT && bench.fault_loss == SKY_LOSS_STATUS &&
+          bench.fault_driver_diag == DD_ACTIVE && bench.fault_rpm == 1200u,
+          "secondary timeout preserves first loss reason and tentative code");
+}
+
+static void test_loaded_hall_start(void)
+{
+    bldc_hall_t hall = {0};
+    CHECK(!bldc_hall_edge(&hall, 500000u), "first Hall edge only starts timing");
+    CHECK(bldc_hall_edge(&hall, 250000u) == 2000u &&
+          !bldc_hall_expired(&hall, 1099999u) && bldc_hall_expired(&hall, 1100000u),
+          "high speed maintains the original 11 ms stop detection");
+    CHECK(bldc_hall_expired(&hall, 9000000u) && !bldc_hall_edge(&hall, 1000u),
+          "timer wrap after stopping cannot invent speed");
+    boot(0, 1);
+    sample_ms(20, 0); sample_ms(20, 1); sample_ms(180, 0);
+    const unsigned gaps[] = { 10, 14, 12, 25, 50, 83, 89, 64, 89, 89 };
+    unsigned remaining = 0, active_ticks = 0;
+    for (unsigned i = 1; i < sizeof(gaps)/sizeof(gaps[0]); ++i)
+    {
+        /* The previous sector determines how long we can wait for the next. */
+        unsigned rpm = bldc_hall_edge(&hall, gaps[i - 1u] * 100000u);
+        unsigned hz = (unsigned)bldc_speed_signal((int32_t)rpm);
+        CHECK(hz >= 50u, "loaded shaft still produces a measurable speed");
+        if (!hz) { return; }
+        unsigned ticks = capture_clock / hz;
+        unsigned period_ms = (1000u + hz - 1u) / hz;
+        for (unsigned ms = 1; ms <= gaps[i]; ++ms)
+        {
+            CHECK(!bldc_hall_expired(&hall, ms * 100000u), "loaded sector remains fresh");
+            /* ATOM transfers new compares only at a complete period boundary. */
+            if (!remaining) { remaining = period_ms; active_ticks = ticks; }
+            if (--remaining == 0)
+                capture(active_ticks, active_ticks / 2u, !SKY_SPEED_EXPECT_REVERSE, 0);
+            else
+                sample_ms(1, 0);
+        }
+        CHECK(bench.speed.mode == SKY_SPEED_PI && pwm_pm && !bench.gate.fault,
+              "low speed under load keeps PI active");
+    }
+    CHECK(bldc_hall_expired(&hall, 9000000u), "stalled shaft expires despite repeated SPDOUT");
+    unsigned t = capture_clock / driver_diag_hz(DD_ACTIVE);
+    capture(t, t / 5u, !SKY_SPEED_EXPECT_REVERSE, 0);
+    CHECK(!pwm_pm && bench.gate.fault == SKY_FAULT_FB_LOST, "stop on real Hall loss");
 }
 
 /* 假电机仅在主机测试中生成 TIM 输入。模拟起步死区、低速无脉冲及负载阶跃。 */
@@ -1644,13 +1919,13 @@ static void test_trials(void)
     sky_panel_stamp_t wrong = { .page = UI_AUTO_TEST, .generation = bench.menu.generation,
         .time_us = now_us, .trial = bench.menu.trial, .trial_ready = 1u };
     ++wrong.trial.seconds;
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &wrong);
+    sky_panel_confirm(&wrong);
     tap(1);
     CHECK(!writes && bench.app == SKY_APP_STANDBY, "wrong displayed deadline cannot authorize");
     trial_frame(SKY_VIEW_PATH);
     wrong.trial = bench.menu.trial;
     wrong.trial_ready = 0;
-    sky_panel_ack_publish(&g_sky_shared.panel_ack, &wrong);
+    sky_panel_confirm(&wrong);
     tap(1);
     CHECK(!writes, "locked display cannot authorize start");
 
@@ -1672,7 +1947,8 @@ static void test_trials(void)
 
     trial_start(TRIAL_STEER, 2);
     trial_ticks(SKY_VIEW_PATH, 85);
-    CHECK(steer_us > SKY_SERVO_CENTER_US && !writes && !bench.gate.cmd.drive_value &&
+    CHECK((SKY_SERVO_REVERSED ? steer_us < SKY_SERVO_CENTER_US : steer_us > SKY_SERVO_CENTER_US) &&
+          !writes && !bench.gate.cmd.drive_value &&
           bench.speed.mode == SKY_SPEED_OFF, "steer-only never starts PI or motor");
     ui_key(4, 20);
     CHECK(bench.trial.result == TRIAL_KEY && !writes && steer_us == SKY_SERVO_CENTER_US,
@@ -1772,7 +2048,8 @@ static void test_wingless_control(void)
         .quality = 90u, .view = SKY_VIEW_PATH, .path_x_mm = 1000, .path_y_mm = 240 };
     sky_ground_observation_publish(&obs);
     sample_ms(30u, 1u);
-    CHECK(bench.app == SKY_APP_RUN && pwm_pm && steer_us > SKY_SERVO_CENTER_US,
+    CHECK(bench.app == SKY_APP_RUN && pwm_pm &&
+          (SKY_SERVO_REVERSED ? steer_us < SKY_SERVO_CENTER_US : steer_us > SKY_SERVO_CENTER_US),
           "S2 and fresh perception drive through the real PWM and steering adapters");
     ++obs.seq;
     obs.t_capture_us = now_us;
@@ -2196,6 +2473,7 @@ int main(void)
     test_feedback_serial_and_s2();
     test_speed_commands();
     test_speed_faults();
+    test_loaded_hall_start();
     test_closed_loop_plant();
     test_steering_limits();
     test_steering_keys();

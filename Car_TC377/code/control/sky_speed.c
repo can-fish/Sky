@@ -17,6 +17,7 @@ void sky_speed_reset(sky_speed_t *speed)
 {
     speed->mode = SKY_SPEED_OFF;
     speed->started_us = 0u;
+    speed->timed_start_pm = speed->timed_max_pm = speed->timed_timeout_ms = 0u;
     speed->ref_rpm = 0u;
     speed->request_pm = 0u;
     speed->limited = 0u;
@@ -64,6 +65,7 @@ void sky_speed_step(sky_speed_t *speed, uint32_t now_us, uint8_t valid,
     }
     speed->ref_rpm = ramp(speed->ref_rpm, speed->target_rpm);
     uint32_t ceiling = (uint32_t)applied_pm + SKY_SPEED_RISE_PM;
+    if (speed->timed_max_pm && ceiling > speed->timed_max_pm) { ceiling = speed->timed_max_pm; }
     if (!valid)
     {
         /* 仅起步时短暂开环。闭环失效由仲裁锁存，不回退到开环。 */
@@ -74,7 +76,12 @@ void sky_speed_step(sky_speed_t *speed, uint32_t now_us, uint8_t valid,
         }
         uint32_t start = ((uint32_t)speed->ref_rpm * SKY_SPEED_RISE_PM + SKY_SPEED_RAMP_RPM - 1u)
                        / SKY_SPEED_RAMP_RPM;
-        if (ceiling > SKY_SPEED_START_MAX_PM)
+        if (speed->timed_start_pm)
+        {
+            /* Timed bench uses its own ramp endpoint independent of the RPM reference. */
+            start = speed->timed_start_pm;
+        }
+        else if (ceiling > SKY_SPEED_START_MAX_PM)
         {
             ceiling = SKY_SPEED_START_MAX_PM;
         }
@@ -84,10 +91,18 @@ void sky_speed_step(sky_speed_t *speed, uint32_t now_us, uint8_t valid,
     }
 
     sky_speed_pi_t *pi = &speed->pi;
-    pi->cfg.out_max = (float)(ceiling > SKY_SPEED_MAX_PM ? SKY_SPEED_MAX_PM : ceiling);
+    uint32_t max_pm = speed->timed_max_pm ? speed->timed_max_pm : SKY_SPEED_MAX_PM;
+    pi->cfg.i_max = (float)max_pm;
+    pi->cfg.out_max = (float)(ceiling > max_pm ? max_pm : ceiling);
     if (speed->mode == SKY_SPEED_START)
     {
-        /* 从实际输出接管。若实测已偏高，立即允许降油门，不用积分抵消负误差。 */
+        /* 定时台架起步时，轴速可能先越过参考斜坡。目标以内从实测值接管，
+         * 避免瞬间降占空比掉回霍尔盲区。超过目标仍立即降输出。 */
+        if (speed->timed_start_pm && measured_rpm > speed->ref_rpm &&
+            measured_rpm <= speed->target_rpm)
+        {
+            speed->ref_rpm = (uint16_t)measured_rpm;
+        }
         float p = pi->cfg.kp * ((float)speed->ref_rpm - (float)measured_rpm);
         float seed = (float)applied_pm - (p > 0.0f ? p : 0.0f);
         pi->integ = seed > 0.0f ? seed : 0.0f;

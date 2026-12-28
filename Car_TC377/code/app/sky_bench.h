@@ -60,6 +60,10 @@ typedef struct {
     sky_menu_t menu;
     uint32_t timed_start_us;
     sky_timer_state_t timer;
+    uint8_t fault_driver_diag, pwm_rearm;
+    uint8_t fault_loss;
+    uint16_t fault_pm;
+    uint32_t fault_rpm;
     uint8_t timed_enabled;
     uint32_t sample_base_us;
     uint32_t control_base_us;

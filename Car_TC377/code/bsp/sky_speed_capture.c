@@ -70,6 +70,14 @@ sky_speed_capture_t sky_speed_capture_read(void)
         Ifx_GTM_TIM_CH_GPR1 period;
         high.U = ch->GPR0.U;
         period.U = ch->GPR1.U;
+        /* 两次总线读取之间可能恰好完成新周期。只重读一次，仍须同一
+         * ECNT，且保留两次读取期间的溢出和毛刺标志。 */
+        if (high.B.ECNT != period.B.ECNT)
+        {
+            high.U = ch->GPR0.U;
+            period.U = ch->GPR1.U;
+            flags.U |= ch->IRQ.NOTIFY.U;
+        }
         /* 高频时 GPROFL 仅表示跳过旧周期。必须确认新的一对寄存器来自同一次捕获。 */
         if (flags.B.CNTOFL || flags.B.GLITCHDET || high.B.ECNT != period.B.ECNT ||
             sample.dir_high != (IfxPort_getPinState(DIR_PORT, DIR_PIN) ? 1u : 0u))

@@ -5,6 +5,7 @@
 #include "code/services/sky_log.h"
 #include "code/services/sky_periodic.h"
 #include "code/services/sky_time.h"
+#include "../../../Common/protocol/sky_driver_diag.h"
 
 #define SAMPLE_US          1000u
 #define DEBOUNCE_SAMPLES     20u
@@ -82,16 +83,16 @@ static void drive_keys(sky_bench_t *b, uint32_t now, uint8_t missed, uint8_t *st
     sky_menu_t *m = &b->menu;
     uint8_t keys = b->keys;
     sky_panel_stamp_t ack;
-    if (sky_load_acquire(&g_sky_shared.panel_ack.middle) & SKY_SNAPSHOT_NEW)
+    if (sky_panel_confirm_pending())
     {
         m->panel_fresh = 1;
     }
     uint8_t autonomous = m->page == UI_AUTO_TEST;
-    if (!sky_panel_ack_read(&g_sky_shared.panel_ack, &ack) || ack.page != m->page ||
+    if (!sky_panel_get_confirmation(&ack) || ack.page != m->page ||
         ack.generation != m->generation || sky_age_us(now, ack.time_us) >= 500000u ||
         (autonomous && b->app == SKY_APP_STANDBY && (!ack.trial_ready || b->trial.block != TRIAL_READY)) ||
         (autonomous ? !sky_trial_equal(ack.trial, m->trial) :
-         (ack.timed.rpm != m->timed.rpm || ack.timed.ms != m->timed.ms)))
+         !sky_timed_equal(ack.timed, m->timed)))
     {
         m->panel_fresh = 0;
     }
@@ -129,7 +130,8 @@ static void drive_keys(sky_bench_t *b, uint32_t now, uint8_t missed, uint8_t *st
         else if (m->armed)
         {
             m->armed = 0;
-            if (keys == SKY_KEY_DRIVE) { b->press_pending = m->start_held = 1; }
+            if (keys == SKY_KEY_DRIVE && (autonomous || !b->pwm_rearm || b->app != SKY_APP_STANDBY))
+            { b->press_pending = m->start_held = 1; }
             else if (!autonomous && (keys == SKY_KEY_LEFT || keys == SKY_KEY_RIGHT))
             { m->manual = keys; }
         }
@@ -141,6 +143,11 @@ static void enter_fault(sky_bench_t *bench, uint32_t now_us)
 {
     if (sky_trial_selected(bench)) { sky_trial_fault(bench); }
     else if (bench->timed_enabled) { bench->timer = TIMER_FAULT; }
+    /* The first status pulse trips PI before a second pulse can confirm it.
+     * Keep this tentative code for display only, never for PWM rearm. */
+    bench->fault_driver_diag = (bench->gate.fault == SKY_FAULT_FB_LOST &&
+                                bench->fault_loss == SKY_LOSS_STATUS)
+        ? bench->feedback.diag_candidate : bench->feedback.driver_diag;
     bench->app = sky_app_step(bench->app, (sky_app_events_t){ .fault = 1u });
     bench->press_pending = 0u;
     bench->key_armed = 0u;
@@ -284,11 +291,9 @@ static void sample_steering(sky_steer_keys_t *keys, uint8_t pressed)
 static void timed_control(sky_bench_t *b, sky_app_events_t *events, uint32_t now)
 {
     const sky_timed_config_t *cfg = &b->menu.timed;
-    uint8_t valid = cfg->rpm >= SKY_TIMED_MIN_RPM && cfg->rpm <= SKY_TIMED_MAX_RPM &&
-                    cfg->rpm <= SKY_SPEED_MAX_RPM && cfg->rpm % SKY_TIMED_STEP_RPM == 0u &&
-                    cfg->ms >= SKY_TIMED_MIN_MS && cfg->ms <= SKY_TIMED_MAX_MS &&
-                    cfg->ms % SKY_TIMED_STEP_MS == 0u;
-    uint8_t fast = b->feedback.valid && b->feedback.rpm > SKY_TIMED_TRIP_RPM;
+    uint8_t valid = sky_timed_valid(cfg) && cfg->rpm <= SKY_SPEED_MAX_RPM &&
+                    cfg->max_pct * 10u <= SKY_BENCH_MAX_PM;
+    uint8_t fast = b->feedback.valid && b->feedback.rpm > sky_timed_trip(cfg->rpm);
     if (b->app == SKY_APP_RUN)
     {
         if (!valid || b->speed.target_rpm != cfg->rpm) { b->timer = TIMER_FAULT; }
@@ -301,12 +306,15 @@ static void timed_control(sky_bench_t *b, sky_app_events_t *events, uint32_t now
     sky_speed_set_target_rpm(&b->speed, valid ? cfg->rpm : 0u);
     if (events->start)
     {
-        if (!valid || fast)
+        if (!valid || fast || b->pwm_rearm)
         {
             events->start = 0u;
             b->timer = fast ? TIMER_FAST : TIMER_FAULT;
             return;
         }
+        b->speed.timed_start_pm = (uint16_t)(cfg->start_pct * 10u);
+        b->speed.timed_max_pm = (uint16_t)(cfg->max_pct * 10u);
+        b->speed.timed_timeout_ms = cfg->timeout_ms;
         b->timed_start_us = now;
         b->timer = TIMER_RUN;
     }
@@ -417,10 +425,26 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     sky_gate_check(&bench->gate, now_us, sky_time_ready(), bench->motor.state != SKY_BLDC_DISABLED,
                    bench->servo.ready, bench->motor.state == SKY_BLDC_STOPPING);
     /* 先更新测量，再判断闭环是否仍有授权。待机、滑行和故障期间继续上报。 */
+    uint32_t prior_rpm = bench->feedback.rpm;
     sky_bldc_feedback_poll(&bench->feedback, now_us, periods);
+    /* A confirmed timeout locks the receiver even after the CPU0 fault is
+       acknowledged. Missing telemetry cannot clear that hardware interlock. */
+    if (bench->feedback.driver_diag == DD_TIMEOUT) { bench->pwm_rearm = 1u; }
+    if (bench->pwm_rearm && bench->feedback.driver_diag == DD_READY && bench->motor.state == SKY_BLDC_IDLE)
+    {
+        bench->pwm_rearm = 0u;
+        if (bench->app == SKY_APP_STANDBY && bench->timer == TIMER_FAULT &&
+            !bench->gate.fault) { bench->timer = TIMER_IDLE; }
+    }
     if (bench->app == SKY_APP_RUN)
     {
         sky_gate_check_speed(&bench->gate, now_us, &bench->speed, &bench->feedback);
+        if (previous == SKY_FAULT_NONE && bench->gate.fault == SKY_FAULT_FB_LOST)
+        {
+            bench->fault_loss = bench->feedback.loss;
+            bench->fault_rpm = prior_rpm;
+            bench->fault_pm = bench->motor.duty_pm;
+        }
         /* Latch even a short excursion between the 10 ms control updates. */
         if (bench->trial.active && bench->feedback.valid && bench->feedback.rpm > bench->menu.trial.max_rpm)
         {
@@ -428,7 +452,7 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
             sky_gate_ground_fault(&bench->gate, now_us);
         }
         else if (!bench->trial.active && bench->timed_enabled && bench->feedback.valid &&
-                 bench->feedback.rpm > SKY_TIMED_TRIP_RPM)
+                 bench->feedback.rpm > sky_timed_trip(bench->menu.timed.rpm))
         {
             bench->timer = TIMER_FAST;
         }

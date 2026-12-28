@@ -9,7 +9,7 @@
 #define LONG_MAX        110000u
 #define HEARTBEAT_MS        25u
 #define DUTY_LOAD         5000u
-#define DUTY_LIMIT         400u
+#define DUTY_LIMIT         750u
 #define TIMEOUT_MS           3u
 #define ARM_SAMPLES         20u
 #define START_FRAMES         2u
@@ -73,9 +73,8 @@ void pwm_guard_capture(volatile pwm_guard_t *g, uint32_t now, uint32_t period,
         lock(g, PWM_FAULT_HEARTBEAT, now);
         return;
     }
-    /* Bound operands before multiplication. Allow 0.7..80.25 per mille
-     * on the wire, always clamp the motor request to 80 per mille. */
-    if (high >= period || high * 10000u < period * 7u || high * 4000u > period * 321u) {
+    /* Allow 0.7..150.25 per mille including capture tolerance. */
+    if (high >= period || high * 10000u < period * 7u || high * 4000u > period * 601u) {
         lock(g, PWM_FAULT_WIDTH, now);
         return;
     }
