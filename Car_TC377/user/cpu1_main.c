@@ -28,6 +28,7 @@
 #include "IfxCpu.h"
 #include "IfxScuWdt.h"
 #include "code/bsp/sky_mt9v03x.h"
+#include "code/app/sky_camera_diag.h"
 #include "code/app/sky_course_replay.h"
 #include "code/app/sky_workers.h"
 #include "code/bsp/sky_st7789.h"
@@ -59,21 +60,46 @@ void core1_main(void)
 #if SKY_CAMERA_MODE
     sky_mt9v03x_init();
 #endif
+    uint8_t test_mode=0;
+#if SKY_CAMERA_MODE == 2
+    uint32_t loops=0;
+#endif
     
     while(1)
     {
         uint32_t t = (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks);
         uint8_t work = 0;
 #if SKY_CAMERA_MODE == 2
+        ++loops;
         work = sky_mt9v03x_poll();
+        /* Limit uncached mailbox reads even when no FV edges arrive. */
+        static uint32_t last_diag_us;
+        if (t-last_diag_us>=2000u) {
+            last_diag_us=t;
+            test_mode=sky_camera_diag_poll((uint32_t)(IfxStm_get(&MODULE_STM0) / ticks),loops);
+        }
 #endif
 #if SKY_TFT_ENABLED
         if (lcd && !g_sky_lcd_errors)
         {
-            work |= sky_display_poll(t);
+            uint8_t mode=test_mode;
+#if SKY_CAMERA_MODE == 2
+            if (!(mode & SV_LCD_UNSCHEDULED) && g_sky_camera_stats.lcd_hold) {
+                mode|=SV_TEST_LCD_PAUSE;
+            }
+#endif
+            /* poll() may just have published an image stamped AFTER t.
+             * Keep t for the load meter, sample display time after publication. */
+            uint32_t display_us=work ? (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks) : t;
+            work |= sky_display_poll_test(display_us,mode);
         }
 #endif
         sky_meter_add(&meter, 1, t, (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks), work);
+        /* Diagnostic only: space out idle GPIO/STM reads without changing
+         * PCLK, DMA requests, interrupt state or active display transfers. */
+        if ((test_mode & SV_TEST_QUIET) && !work) {
+            for (unsigned i=0;i<128u;++i) { __nop(); }
+        }
     }
 #else
     for (;;) {}

@@ -1,5 +1,6 @@
 #ifndef SKY_GROUND_RUN_CONFIG_H
 #define SKY_GROUND_RUN_CONFIG_H
+#include "code/common/sky_chassis.h"
 
 /* TFT 下默认同时提供 DRIVE TEST 和 AUTO TEST。设为 1 禁用普通台架入口。
  * 无屏时 1 选择限时全程。所有自主模式均须真实观测，回放模式必须为 0。 */
@@ -15,7 +16,7 @@
 #define SKY_GROUND_CRAWL_RPM 0
 #endif
 #ifndef SKY_GROUND_WHEELBASE_MM
-#define SKY_GROUND_WHEELBASE_MM 0
+#define SKY_GROUND_WHEELBASE_MM SKY_WHEELBASE_MM
 #endif
 #ifndef SKY_GROUND_FULL_STEER_MRAD
 #define SKY_GROUND_FULL_STEER_MRAD 0

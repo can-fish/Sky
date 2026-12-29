@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 from studio import Studio, ROOT
 from field_ui import FieldDialog
+from survey import Survey
 from cone import CASCADE, detect
 from collections import deque
 from link import W, H, Device, DEFAULT, SET, SAVE, CLEAR, DEFAULTS, Rejected, adjusted
@@ -41,6 +42,7 @@ def read_image(name):
 
 class Worker(QThread):
     sampled = Signal(object, object, object)
+    mapped = Signal(object)
     failed = Signal(object, str)
     status = Signal(object)
     message = Signal(str)
@@ -155,11 +157,21 @@ class Worker(QThread):
                                 if err.code!=1:
                                     raise
                                 self.message.emit("主控未支持此参数，请确认烧录 P6–P7 配套固件")
+                        elif job in (15,16):
+                            try:
+                                self.mapped.emit(dev.call(job,data))
+                            except Rejected as err:
+                                if job==16 and not data and err.code==1:
+                                    self.mapped.emit(dev.call(15))
+                                else:
+                                    self.mapped.emit("\u5730\u56fe\u64cd\u4f5c\u88ab\u62d2\u7edd\uff0c\u8bf7\u5237\u65b0\u5e76\u786e\u8ba4\u8f66\u8f86\u5904\u4e8e\u5f85\u673a\u3002")
                         elif job != "poll":
                             dev.call(job, data)
                             self.message.emit({SAVE:"已写入主控", SET:"参数已应用", CLEAR:"已切回摄像头",
                                                DEFAULTS:"已恢复默认参数，尚未保存"}[job])
                     except (Rejected, ValueError, TimeoutError) as exc:
+                        if job == 15:
+                            self.mapped.emit("地图读取或操作失败，请检查主控版本及待机状态  /  "+str(exc))
                         self.live = False
                         self.stop_live.emit()
                         self.message.emit("请烧录支持整帧传输的 TC377 程序" if isinstance(exc,Rejected) and exc.code==1 and job in ("capture","preview") else str(exc))
@@ -249,6 +261,8 @@ class Window(QWidget):
         label(top, "凌空   Sky Vision", "title")
         self.studio=None
         self.field = None
+        self.survey = Survey(self, ROOT)
+        self.map_btn = button(top,"GPS 地图",self.open_map)
         self.outdoor = button(top,"外场采集与标定",self.open_field)
         button(top,"锥桶训练中心",self.open_studio)
         top.addStretch()
@@ -348,6 +362,11 @@ class Window(QWidget):
         self.ports()
         self.params(DEFAULT)
         self.controls()
+
+    def open_map(self):
+        self.survey.show()
+        self.survey.resume()
+        self.survey.raise_()
 
     def open_field(self):
         if self.field is None:
@@ -493,6 +512,7 @@ class Window(QWidget):
             return
         self.worker = w = Worker(self.port.currentText(),int(self.baud.currentText()))
         w.sampled.connect(self.sampled)
+        w.mapped.connect(self.survey.receive)
         w.failed.connect(self.field_failed)
         w.stats.connect(self.rate.setText)
         w.status.connect(self.update_state)
@@ -554,6 +574,7 @@ class Window(QWidget):
         self.stream.setEnabled(bool(live or (ready and not self.state.replay)))
         self.capture.setEnabled(bool(ready and not live and not self.state.replay))
         self.outdoor.setEnabled(not live and not self.busy)
+        self.map_btn.setEnabled(not live and not self.busy)
         if self.field:
             self.field.controls()
         self.save.setEnabled(ready and not self.pending and not live and self.state.saved!=1)
@@ -564,7 +585,7 @@ class Window(QWidget):
 
     def update_state(self, s):
         self.state = s
-        page = {1:"相机预览",5:"视觉调参"}.get(s.page,"其他页面")
+        page = {1:"相机预览",5:"视觉调参",8:"GPS 地图"}.get(s.page,"其他页面")
         src = f"电脑回放 #{s.replay}" if s.replay else "相机输入"
         self.status.setText(f"●  已连接    /    TC377    /    {page}    /    {src}    /    "+
                             ("可调参" if s.allowed else "已锁定，请回到待机相机页"))
@@ -621,6 +642,9 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     window = Window()
     if "--self-test" in sys.argv:
+        window.open_map()
+        app.processEvents()
+        window.survey.close()
         window.open_field()
         from field import Ground
         if abs(Ground([[10,10,-1,3],[90,10,1,3],[10,70,-1,1],[90,70,1,1]]).measure(50,40)[1]-2)>1e-6:

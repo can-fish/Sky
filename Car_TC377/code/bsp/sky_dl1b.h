@@ -5,10 +5,6 @@
 #ifndef SKY_DL1B_ENABLED
 #define SKY_DL1B_ENABLED 1
 #endif
-/* Override to 60 for an A/B test without changing the IRQ or recovery logic. */
-#ifndef SKY_DL1B_PERIOD_MS
-#define SKY_DL1B_PERIOD_MS 80u
-#endif
 #define SKY_DL1B_POLL_US 5000u
 #define SKY_DL1B_MAX_AGE_US 150000u
 #define SKY_DL1B_TIMEOUT_US 200000u
@@ -48,7 +44,7 @@ typedef struct {
     uint32_t last_poll, since, pending_us;
     uint16_t pending_mm;
     uint8_t phase, stream, seen, await_release, have_capture, polls, stage;
-    uint8_t pending, pending_status;
+    uint8_t pending;
 } sky_dl1b_t;
 
 /* Call from CPU2 only. Returns 1 when to publish data or diagnostics.

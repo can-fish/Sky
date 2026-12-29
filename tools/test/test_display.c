@@ -14,10 +14,13 @@ uint8_t g_sky_camera_pixels[2][SKY_CAMERA_WIDTH * SKY_CAMERA_HEIGHT + 1u];
 static uint16_t screen[240][320];
 static unsigned lines, pixels;
 static int fail_bus;
+static int defer_once;
 
-uint8_t sky_lcd_line(uint16_t x, uint16_t y, const uint16_t *data, unsigned n)
+uint8_t sky_lcd_line(uint16_t x, uint16_t y, const uint16_t *data, unsigned n, uint8_t mode)
 {
+    (void)mode;
     if (fail_bus) { return 0; }
+    if (defer_once) { defer_once=0; return SKY_LCD_DEFER; }
     if (x + n > 320 || y >= 240 || !n) { CHECK(0, "window"); return 0; }
     memcpy(screen[y] + x, data, n * 2);
     ++lines;
@@ -66,23 +69,45 @@ int main(void)
     sky_display_poll(100000);
     memset(g_sky_camera_pixels[0], 0, 15040);
     refresh(100000);
+    CHECK(g_sky_preview_stats.live==1 && g_sky_preview_stats.last_age_us==0 &&
+          !g_sky_preview_stats.expired,"just-published frame stays live");
     check_hanzi(80, 140, 0x603b); /* 总 */
     CHECK(lines == 240 && pixels == 76800 && screen[60][66] == 65535 &&
           screen[139][253] == 0x8410 && screen[60][67] == 0, "frozen grayscale frame in center");
     pixels = 0;
     refresh(180000);
     CHECK(pixels == 15040 && !screen[60][66], "only image when labels unchanged");
-    refresh(260000);
-    CHECK(screen[60][66] != 0, "stale image cleared");
-    p.page = UI_MENU; p.generation++; p.time_us = 350000;
+    uint32_t prior=g_sky_lcd_frames;
+    CHECK(!sky_display_poll_test(249000,SV_LCD_10HZ) &&
+          !sky_display_poll_test(249000,SV_LCD_5HZ),"diagnostic refresh limits");
+    g_sky_camera.seq=1;
+    pixels=0;
+    defer_once=1;
+    sky_display_poll(249000);
+    CHECK(!pixels && g_sky_lcd_frames==prior,"deferred line not confirmed");
+    refresh(249000);
+    CHECK(g_sky_lcd_frames==prior+1 && pixels==15040+20*20,"retry row and trim counter redraw");
+    check_glyph(80,160,'1');
+    g_sky_camera.status=SKY_CAMERA_BAD_FRAME;
+    g_sky_camera.t_capture_us=170000;
+    g_sky_camera_pixels[0][0]=255;
+    refresh(320000);
+    CHECK(screen[60][66]==65535 && g_sky_preview_stats.held==1 &&
+          g_sky_preview_stats.last_age_us==150000,"hold complete frame at age limit");
+    g_sky_camera.status=SKY_CAMERA_FRAME_READY;
+    g_sky_camera.t_capture_us=239999;
+    refresh(390000);
+    CHECK(screen[60][66]!=65535 && g_sky_preview_stats.expired==1 &&
+          g_sky_preview_stats.last_age_us==150001,"stale image cleared");
+    p.page = UI_MENU; p.generation++; p.time_us = 460000;
     sky_panel_post(&p);
-    refresh(350000);
+    refresh(p.time_us);
     check_hanzi(80, 0, 0x4e3bu); /* 主 */
     CHECK(screen[20][0] != screen[60][0], "highlight active entry");
-    p.page = UI_SETUP; p.time_us = 420000; p.app = SKY_APP_STANDBY;
+    p.page = UI_SETUP; p.time_us = 530000; p.app = SKY_APP_STANDBY;
     p.timed = (sky_timed_config_t)SKY_TIMED_DEFAULT;
     sky_panel_post(&p);
-    refresh(420000);
+    refresh(p.time_us);
     for (unsigned field = 0; field < 5; ++field)
     {
         p.field = field;
@@ -166,10 +191,19 @@ int main(void)
     check_hanzi(90, 140, 0x4fe1u); /* 信 */
     check_hanzi(140, 180, 0x5f53u); /* 当 */
     check_hanzi(230, 180, 0x5df2u); /* 已 */
-    refresh(2000000);
+    p.page=UI_MAP; p.time_us=1800000;
+    p.map.live=1; p.map.count=1; p.map.car.east=5000;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    CHECK(screen[100][150]==0xfd88 && screen[100][80]==0x2f38,"map car east of first point");
+    p.map.live=0; p.time_us=1900000;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    CHECK(screen[100][150]!=0xfd88,"lost position erases map marker");
+    refresh(2250000);
     fail_bus = 1;
     p.app = SKY_APP_STANDBY; p.fault = SKY_FAULT_NONE;
-    p.page = UI_DRIVE; p.time_us = 2080000;
+    p.page = UI_DRIVE; p.time_us = 2330000;
     sky_panel_post(&p);
     sky_display_poll(p.time_us);
     CHECK(g_sky_lcd_errors && sky_panel_get_confirmation(&ack) &&

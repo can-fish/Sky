@@ -84,8 +84,7 @@ static int correct(sky_ground_t *g, const sky_gps_t *gps, uint32_t t, uint32_t n
             ++g->rejected;
             return 0;
         }
-        g->east_mm += 0.25f * dx;
-        g->north_mm += 0.25f * dy;
+        sky_ground_nudge(&g->east_mm,&g->north_mm,dx,dy,0.f,0.f);
     } else {
         g->east_mm = east;
         g->north_mm = north;

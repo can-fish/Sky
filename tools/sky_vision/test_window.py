@@ -29,6 +29,29 @@ with patch("sky_vision.serial.Serial",return_value=MagicMock(__enter__=lambda se
         window.port.setCurrentText("SIM")
         window.connect_btn.click()
         wait(window.send.isEnabled)
+        board.survey_fix(10,0)
+        window.open_map()
+        survey = window.survey
+        wait(lambda: survey.record.isEnabled() and not window.busy)
+        survey.kind.setCurrentIndex(1)
+        survey.record.click()
+        wait(lambda: "0/10" in survey.state.text() and not window.busy)
+        for seq in range(11,21):
+            board.survey_fix(seq,0)
+        wait(lambda: survey.listing.count()==1 and not window.busy)
+        assert survey.plot.marks == [(1,0,0)]
+        with TemporaryDirectory() as tmp:
+            survey.folder = Path(tmp)
+            survey.archive()
+            path = next(Path(tmp).glob("survey_*.json"))
+            with patch("survey.QMessageBox.question",return_value=__import__("survey").QMessageBox.Yes):
+                survey.clear.click()
+            wait(lambda: survey.listing.count()==0 and not window.busy)
+            with patch("survey.QFileDialog.getOpenFileName",return_value=(str(path),"")):
+                survey.review()
+            assert survey.plot.marks==[(1,0,0)] and not survey.clear.isEnabled()
+        survey.close()
+        print("PASS: board map, sample, archive, clear and offline review")
         window.send.click()
         wait(lambda: window.state.displayed and not window.busy)
         screen(window.raw)

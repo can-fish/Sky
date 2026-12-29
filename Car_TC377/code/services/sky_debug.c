@@ -110,6 +110,10 @@ static void report_front(sky_debug_t *d, uint32_t now)
     append(d, " tof_rec="); append(d, sky_dl1b_recovery(s.recovery));
     append(d, " tof_mode="); number(d, s.run_mode);
     append(d, " tof_raw="); number(d, s.raw_status);
+    append(d, " tof_raw_mm=");
+    if (s.frame_history) { number(d, s.raw_mm); } else { append(d, "NA"); }
+    append(d, " tof_status=");
+    if (s.frame_history) { number(d, s.status_byte); } else { append(d, "NA"); }
     append(d, " tof_rst="); number(d, s.reset_count);
     append(d, " tof_xs=");
     if (s.xs_held <= 1u) { number(d, s.xs_held); } else { append(d, "?"); }

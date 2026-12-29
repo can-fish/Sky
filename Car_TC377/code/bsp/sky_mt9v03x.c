@@ -120,7 +120,6 @@ static uint8_t read_register(uint8_t address, uint8_t reg, uint16_t *out)
 /* TREL is 14 bits. Reload without pausing, keep DADR bounded even if FV sticks high.
  * The reload period differs from the ring size so TCOUNT detects a ring wrap. */
 #define RAW_RING 32768u
-#define DMA_PERIOD 12000u
 #define DMA_CH ((IfxDma_ChannelId)SKY_DMA_CAMERA)
 #define FV IfxScuEru_InputChannel_3
 #define PCLK IfxScuEru_InputChannel_2
@@ -132,9 +131,17 @@ static uint8_t read_register(uint8_t address, uint8_t reg, uint16_t *out)
 #endif
 IFX_ALIGN(32768) static uint8_t camera_raw[RAW_RING];
 uint8_t g_sky_camera_pixels[2][FRAME_BYTES + 1u];
+sky_camera_stats_t g_sky_camera_stats;
 #if defined(__TASKING__)
 #pragma section farbss restore
+#pragma section farbss "sky_cam1_nc"
+IFX_ALIGN(32768) static uint8_t camera_dlmu1[RAW_RING];
+#pragma section farbss restore
+#pragma section farbss "sky_cam2_nc"
+IFX_ALIGN(32768) static uint8_t camera_dlmu2[RAW_RING];
+#pragma section farbss restore
 #endif
+static uint8_t *armed_raw;
 static uint32_t armed_us, dst_start;
 static uint8_t writing_slot;
 static uint8_t armed, seen_fv;
@@ -146,7 +153,17 @@ static uint8_t set_register(uint8_t reg, uint16_t value)
     uint8_t ok = start() && send(address) && send(reg) &&
                  send((uint8_t)(value >> 8)) && send((uint8_t)value);
     stop();
-    return ok && read_register(address, reg, &readback) && readback == value;
+    if (!ok || !read_register(address, reg, &readback) || readback!=value) { return 0u; }
+    /* Reuse verified startup reads. No I2C traffic during capture. */
+    switch (reg) {
+    case 0x0D: g_sky_camera_stats.read_mode_ab=readback; break;
+    case 0x0E: g_sky_camera_stats.read_mode_ab|=(uint32_t)readback<<16; break;
+    case 0x72: g_sky_camera_stats.pixel_control=readback; break;
+    case 0x05: g_sky_camera_stats.hblank_ab=readback; break;
+    case 0xCD: g_sky_camera_stats.hblank_ab|=(uint32_t)readback<<16; break;
+    default: break;
+    }
+    return 1u;
 }
 
 static uint8_t update_register(uint8_t reg, uint16_t mask, uint16_t bits)
@@ -223,11 +240,19 @@ static void arm(uint32_t now)
     IfxDma_clearChannelTransactionRequestLost(&MODULE_DMA, DMA_CH);
     IfxDma_clearChannelInterrupt(&MODULE_DMA, DMA_CH);
     IfxDma_setChannelSourceAddress(&MODULE_DMA, DMA_CH, (const void *)&MODULE_P00.IN.U);
-    dst_start = IFXCPU_GLB_ADDR_DSPR(1u, camera_raw);
+    /* Latch once between frames. A lease change during FV must never
+     * redirect the unpacker or DMA partway through an image. */
+    armed_raw = camera_raw;
+#if defined(__TASKING__)
+    if (g_sky_camera_stats.requested_bank==1u) { armed_raw=camera_dlmu1; }
+    if (g_sky_camera_stats.requested_bank==2u) { armed_raw=camera_dlmu2; }
+#endif
+    dst_start = IFXCPU_GLB_ADDR_DSPR(1u, armed_raw);
     IfxDma_setChannelDestinationAddress(&MODULE_DMA, DMA_CH, (void *)dst_start);
-    IfxDma_setChannelTransferCount(&MODULE_DMA, DMA_CH, DMA_PERIOD);
+    IfxDma_setChannelTransferCount(&MODULE_DMA, DMA_CH, SKY_CAMERA_DMA_PERIOD);
     if (read_pin(0u)) { return; }
     IfxSrc_clearRequest(&SRC_SCUERU0);
+    IfxSrc_clearOverrun(&SRC_SCUERU0);
     IfxDma_enableChannelTransaction(&MODULE_DMA, DMA_CH);
     IfxSrc_enable(&SRC_SCUERU0);
     armed = 1u;
@@ -235,9 +260,13 @@ static void arm(uint32_t now)
 
 uint8_t sky_mt9v03x_poll(void)
 {
-    if (g_sky_camera.status < SKY_CAMERA_NO_FRAME) { return 0; }
+    if (g_sky_camera.status < SKY_CAMERA_NO_FRAME) {
+        g_sky_camera_stats.lcd_hold=0;
+        return 0;
+    }
     uint32_t now = (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks_per_us);
     uint8_t fv = read_pin(0u);
+    sky_camera_window(&g_sky_camera_stats,now,fv);
     if (!armed)
     {
         if (!fv) { arm(now); return 1; }
@@ -247,17 +276,29 @@ uint8_t sky_mt9v03x_poll(void)
     uint8_t frame_end = seen_fv && !fv;
     if (!frame_end && now - armed_us < CAMERA_TIMEOUT_US) { return 0; }
 
+    /* FV already gates PCLK in hardware. Leave the request path open briefly
+     * for the final edge to reach DMA before disabling hardware requests.
+     * Never wait for idle on a stuck FV. Preserve TRL across shutdown. */
+    uint8_t lost_before_stop = IfxDma_getChannelTransactionRequestLost(&MODULE_DMA, DMA_CH);
+    if (frame_end) { delay_us(1u); }
     IfxSrc_disable(&SRC_SCUERU0);
     IfxDma_disableChannelTransaction(&MODULE_DMA, DMA_CH);
     __dsync();
-    uint32_t captured = IfxDma_getChannelDestinationAddress(&MODULE_DMA, DMA_CH) - dst_start;
+    uint32_t end_addr = IfxDma_getChannelDestinationAddress(&MODULE_DMA, DMA_CH);
+    uint32_t captured = end_addr - dst_start;
+    g_sky_camera_stats.last_dma_base = end_addr & ~(RAW_RING-1u);
     uint32_t remaining = IfxDma_getChannelTransferCount(&MODULE_DMA, DMA_CH);
     g_sky_camera.raw_count = (uint16_t)captured;
     g_sky_camera.pixel_count = (uint16_t)captured;
-    g_sky_camera.request_lost = IfxDma_getChannelTransactionRequestLost(&MODULE_DMA, DMA_CH);
-    if (frame_end && !g_sky_camera.request_lost &&
-        remaining == DMA_PERIOD - captured % DMA_PERIOD &&
-        sky_camera_unpack(g_sky_camera_pixels[writing_slot], camera_raw, captured))
+    g_sky_camera.request_lost = IfxDma_getChannelTransactionRequestLost(&MODULE_DMA, DMA_CH) ||
+                                lost_before_stop;
+    uint8_t consistent = sky_camera_count_matches(captured, remaining);
+    uint8_t accepted = frame_end && !g_sky_camera.request_lost && consistent &&
+        sky_camera_unpack(g_sky_camera_pixels[writing_slot], armed_raw, captured);
+    sky_camera_record(&g_sky_camera_stats, now, g_sky_camera.t_capture_us,
+        g_sky_camera.seq, captured, remaining, now-armed_us, frame_end, fv,
+        g_sky_camera.request_lost, consistent, accepted);
+    if (accepted)
     {
         g_sky_camera.pixel_count = FRAME_BYTES;
         g_sky_camera.latest_slot = writing_slot;
@@ -267,6 +308,8 @@ uint8_t sky_mt9v03x_poll(void)
     }
     else
     {
+        if (lost_before_stop) { g_sky_camera_stats.bad_flags |= 32u; }
+        if (IfxSrc_isOverrun(&SRC_SCUERU0)) { g_sky_camera_stats.bad_flags |= 64u; }
         ++g_sky_camera.dropped;
         g_sky_camera.status = frame_end ? SKY_CAMERA_BAD_FRAME : SKY_CAMERA_NO_FRAME;
     }

@@ -27,12 +27,47 @@ typedef struct {
     uint16_t raw_count;
 } sky_camera_diagnostics_t;
 
+/* CPU1 only. The five primary failure counts sum to dropped. */
+typedef struct {
+    uint32_t timeout_low, timeout_high, dma_lost, counter, length;
+    uint32_t lost_events, streak, max_streak, max_gap_us, last_good_raw;
+    uint32_t bad_us, bad_raw, bad_remaining, bad_flags, bad_elapsed_us;
+    uint32_t short_one, long_one;
+    /* CPU1 selects at arm time. Report the hardware DADR ring of the last
+     * completed attempt, not the requested target. */
+    uint32_t requested_bank, last_dma_base;
+    uint32_t read_mode_ab, pixel_control, hblank_ab;
+    uint32_t fv_rise_us, fv_period_us, fv_high_us, deferred_lines;
+    uint8_t fv_high, have_rise, lcd_hold;
+} sky_camera_stats_t;
+
+/* CPU1 samples FV in the same poll that services DMA. Reserve a short
+ * margin before the next expected edge. A stopped or disconnected camera
+ * must never keep the LCD (including the drive status) frozen. */
+static inline void sky_camera_window(sky_camera_stats_t *s,uint32_t now,uint8_t fv)
+{
+    uint32_t age=now-s->fv_rise_us;
+    if (fv!=s->fv_high) {
+        s->fv_high=fv;
+        if (fv) {
+            s->fv_period_us=s->have_rise ? age : 0u;
+            s->fv_rise_us=now;
+            s->have_rise=1u;
+            age=0;
+        } else { s->fv_high_us=age; }
+    }
+    uint32_t period=s->fv_period_us;
+    s->lcd_hold=fv ? age<30000u :
+        (period>=4000u && period<100000u && age>=period-150u && age<period+150u);
+}
+
 #if SKY_CAMERA_MODE
 extern volatile sky_camera_diagnostics_t g_sky_camera;
 void sky_mt9v03x_init(void);
 #endif
 
 #if SKY_CAMERA_MODE == 2
+extern sky_camera_stats_t g_sky_camera_stats;
 /* CPU1 only. A published slot remains intact until a newer complete frame is published. */
 extern uint8_t g_sky_camera_pixels[2][SKY_CAMERA_WIDTH * SKY_CAMERA_HEIGHT + 1u];
 uint8_t sky_mt9v03x_poll(void);

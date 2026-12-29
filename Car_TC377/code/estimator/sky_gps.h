@@ -3,6 +3,9 @@
 
 #include "code/bsp/sky_tau1201.h"
 
+/* 同一 UTC 的 GGA/RMC 分句等待上限，从首句接收时刻起算。 */
+#define SKY_GPS_PAIR_US 30000u
+
 typedef enum {
     SKY_GPS_OFF = 0, SKY_GPS_WAIT, SKY_GPS_NOFIX, SKY_GPS_OK, SKY_GPS_STALE, SKY_GPS_BAD, SKY_GPS_IO
 } sky_gps_state_t;

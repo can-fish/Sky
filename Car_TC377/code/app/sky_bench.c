@@ -1,4 +1,5 @@
 #include "code/app/sky_workers.h"
+#include "code/common/sky_chassis.h"
 #include "code/app/sky_trial_control.h"
 #include "code/bsp/sky_key.h"
 #include "code/common/sky_shared.h"
@@ -10,6 +11,19 @@
 #define SAMPLE_US          1000u
 #define DEBOUNCE_SAMPLES     20u
 #define BENCH_FAULT_BASE  0x0100u
+
+/* Only for a supervised, explicitly ground-only calibration run. No live
+ * contact/slip source has been validated. Never enable for glide tests. */
+#ifndef SKY_POSE_GROUND_TEST
+#define SKY_POSE_GROUND_TEST 0
+#endif
+/* A schematic ratio is nominal, not evidence of rolling-scale calibration. */
+#ifndef SKY_POSE_RATIO_CALIBRATED
+#define SKY_POSE_RATIO_CALIBRATED 0
+#endif
+#ifndef SKY_VERIFIED_CONTACT_INPUT
+#define SKY_VERIFIED_CONTACT_INPUT 0
+#endif
 
 static void report(sky_bench_t *bench, uint32_t now_us)
 {
@@ -42,6 +56,7 @@ static uint8_t read_aux(sky_bench_t *b, uint32_t now)
     }
     if (!have) { return 0; }
     b->gps = a.gps;
+    b->map_origin = a.map_origin;
     if (!b->menu.enabled) { return 0; }
     uint8_t calibrate = previous && a.calibration != b->calibration_seen &&
                         b->menu.page == UI_SENSORS && a.page == UI_SENSORS;
@@ -190,6 +205,7 @@ void sky_bench_init(sky_bench_t *bench)
     bench->app = sky_app_step(bench->app, (sky_app_events_t){0});
     sky_key_init();
     sky_speed_init(&bench->speed);
+    sky_odometry_reset(&bench->odometry, SKY_POSE_RATIO_CALIBRATED ? SKY_MOTOR_TURNS_PER_WHEEL : 0.0f);
     sky_heading_ctrl_init(&bench->heading_ctrl);
     sky_bldc_init(&bench->motor);
     if (bench->motor.state != SKY_BLDC_DISABLED)
@@ -499,11 +515,19 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
     sky_imu_update(&bench->imu, SKY_IMU_ENABLED && calibrate, can_align);
     /* 先更新同拍观测，避免控制器在姿态失效时多用一次旧航向。 */
     sky_attitude_update(&bench->attitude, &bench->imu, now_us, can_align);
+    uint8_t parked_request=bench->app==SKY_APP_STANDBY && bench->motor.state==SKY_BLDC_IDLE &&
+        !bench->motor.duty_pm && !bench->trial.active && !s2;
+    sky_motion_update(&bench->motion,&bench->imu,&bench->attitude,&bench->feedback,&bench->gps,
+        parked_request,SKY_POSE_GROUND_TEST,SKY_VERIFIED_CONTACT_INPUT ? &bench->contact_hint : 0,now_us);
+    sky_odometry_observe(&bench->odometry,&bench->feedback,&bench->attitude,now_us,bench->motion.state);
     /* 将当前驱动配置的预期转向视为车轮前行。无测速的手推试验按车头朝前处理。 */
     sky_motor_direction_t forward = SKY_SPEED_EXPECT_REVERSE ? SKY_DIR_REVERSE : SKY_DIR_FORWARD;
     uint8_t allow_course = bench->imu.cal != SKY_IMU_CAL_BUSY && bench->gate.fault != SKY_FAULT_DIRECTION &&
                            (!bench->feedback.valid || bench->feedback.direction == forward);
     sky_heading_update(&bench->heading, &bench->attitude, &bench->gps, now_us, allow_course);
+    /* Telemetry only. Do not feed this unvalidated estimate into control. */
+    sky_pose_update(&bench->pose,&bench->map_origin,&bench->gps,&bench->heading,
+                    &bench->attitude,&bench->odometry,now_us);
 
     uint8_t due = sky_periodic_take(&bench->control_base_us, now_us, SKY_SPEED_PERIOD_US) != 0u;
     if (due && (bench->menu.enabled || bench->ground_enabled)) { sky_trial_observe(bench, now_us); }

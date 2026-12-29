@@ -9,6 +9,13 @@
 #define SKY_SERVO_MAX_US    1625u
 #define SKY_SERVO_REVERSED     1
 
+/* BDS200 输出轴标称总行程 180°±10°。装车连杆限位仍使用上方较窄窗口。 */
+#define SKY_BDS200_SPEC_MIN_US 500u
+#define SKY_BDS200_SPEC_MAX_US 2500u
+#if SKY_SERVO_MIN_US < SKY_BDS200_SPEC_MIN_US || SKY_SERVO_MAX_US > SKY_BDS200_SPEC_MAX_US
+#error "Steering pulse exceeds BDS200 specification"
+#endif
+
 #if SKY_SERVO_HZ == 0 || SKY_SERVO_MIN_US == 0 || SKY_SERVO_MIN_US >= SKY_SERVO_CENTER_US || \
     SKY_SERVO_CENTER_US >= SKY_SERVO_MAX_US || SKY_SERVO_MAX_US > 65535u || \
     SKY_SERVO_MAX_US * SKY_SERVO_HZ >= 1000000u

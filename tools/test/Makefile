@@ -26,6 +26,7 @@ ATT_C   := $(CAR)/code/estimator/sky_attitude.c
 HEADING_C := $(CAR)/code/estimator/sky_heading.c
 HCTRL_C := $(CAR)/code/control/sky_heading_ctrl.c
 GEO_C   := $(CAR)/code/estimator/sky_geo.c
+POSE_C  := $(CAR)/code/estimator/sky_pose.c
 WP_C    := $(CAR)/code/mission/sky_waypoint.c
 WP_HDR  := $(CAR)/code/mission/sky_waypoint.h $(CAR)/code/mission/sky_waypoint_config.h
 ATT_HDR := $(wildcard $(CAR)/code/estimator/*.h) $(CAR)/code/bsp/sky_imu660ra.h \
@@ -46,7 +47,14 @@ endif
 .PHONY: all test protocol shared pi attitude gps heading heading_ctrl geo waypoint bench pwm_guard course route ground track track_report slalom slalom_report pace pace_report race race_report wing wing_report legacy sim clean
 all: test
 
-.PHONY: ground_run
+.PHONY: ground_run localization
+test: localization
+LOCAL_SRC := test_localization.c $(CAR)/code/app/sky_survey.c $(CAR)/code/estimator/sky_odometry.c $(POSE_C) $(GEO_C)
+localization: test_localization$(EXE)
+	./test_localization$(EXE)
+
+test_localization$(EXE): $(LOCAL_SRC) $(CAR)/code/common/sky_chassis.h $(CAR)/code/common/sky_survey.h $(CAR)/code/estimator/sky_odometry.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $(LOCAL_SRC) -lm
 test: protocol shared pi attitude gps heading heading_ctrl geo waypoint bench display dl1b pwm_guard course route ground ground_run track slalom pace race wing
 
 .PHONY: display
@@ -95,8 +103,13 @@ attitude: test_attitude$(EXE)
 test_attitude$(EXE): test_attitude.c $(ATT_C) $(ATT_HDR) sky_test.h
 	$(CC) $(CFLAGS) $(INC) -o $@ test_attitude.c $(ATT_C) -lm
 
-gps: test_gps$(EXE)
+gps: test_gps$(EXE) test_gps_survey$(EXE)
 	./test_gps$(EXE)
+	./test_gps_survey$(EXE)
+
+GPS_SURVEY_SRC := test_gps_survey.c $(GPS_SRC) $(GEO_C) $(CAR)/code/app/sky_survey.c
+test_gps_survey$(EXE): $(GPS_SURVEY_SRC) $(GPS_HDR) $(CAR)/code/estimator/sky_motion.h $(CAR)/code/common/sky_survey.h sky_test.h
+	$(CC) $(CFLAGS) $(INC) -Imocks -o $@ $(GPS_SURVEY_SRC) -lm
 
 test_gps$(EXE): test_gps.c $(GPS_SRC) $(GPS_HDR) sky_test.h
 	$(CC) $(CFLAGS) $(INC) -Imocks -o $@ test_gps.c $(GPS_SRC)
@@ -131,7 +144,7 @@ test_waypoint$(EXE): test_waypoint.c $(WP_C) $(GEO_C) $(WP_HDR) $(CAR)/code/esti
 # 复用应用、控制、仲裁、执行器、IMU 驱动和诊断。主机替换 GPIO、PWM、TIM、SPI、UART 和时钟。
 BENCH_SRC := test_bench.c $(CAR)/code/app/sky_workers.c $(GPS_SRC) $(HEADING_C) $(GEO_C) $(WP_C) $(CAR)/code/app/sky_bench.c $(CAR)/code/app/sky_menu.c \
              $(CAR)/code/common/sky_shared.c $(CAR)/code/mission/sky_ground_run.c $(CAR)/code/app/sky_trial_control.c \
-             $(CAR)/code/actuator/sky_bldc.c \
+             $(CAR)/code/actuator/sky_bldc.c $(CAR)/code/estimator/sky_odometry.c $(POSE_C) $(CAR)/code/app/sky_survey.c $(CAR)/code/mission/sky_project_run.c \
              $(PI_C) $(CAR)/code/control/sky_speed.c $(HCTRL_C) \
              $(CAR)/code/actuator/sky_servo.c $(CAR)/code/actuator/sky_steer_angle.c \
              $(CAR)/code/bsp/sky_mini_z129.c $(CAR)/code/bsp/sky_key.c \
@@ -315,7 +328,25 @@ legacy sim:
 	$(error Legacy sources absent. Use make test for this checkout)
 endif
 
+
+POSE_TEST_SRC := test_pose_plan.c $(POSE_C) $(GEO_C) $(CAR)/code/estimator/sky_odometry.c \
+                 $(CAR)/code/app/sky_survey.c $(CAR)/code/mission/sky_project_run.c
+.PHONY: pose_plan pose_report
+test: pose_plan
+pose_plan: test_pose_plan$(EXE)
+	./test_pose_plan$(EXE)
+
+test_pose_plan$(EXE): $(POSE_TEST_SRC) $(ATT_HDR) $(CAR)/code/mission/sky_project_run.h $(CAR)/code/common/sky_survey.h sky_test.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $(POSE_TEST_SRC) -lm
+
+pose_report: test_pose_plan$(EXE) plot_pose_plan.js
+	node -e "require('node:fs').mkdirSync('out', {recursive: true})"
+	./test_pose_plan$(EXE) out/sky_pose_sim.csv
+	node plot_pose_plan.js out/sky_pose_sim.csv out/sky_pose_sim.html
+
 clean:
+	rm -f test_gps_survey$(EXE)
+	rm -f test_pose_plan$(EXE)
 	rm -f test_display$(EXE)
 	rm -f test_dl1b$(EXE)
 	rm -f test_wing_replay$(EXE)
@@ -323,5 +354,5 @@ clean:
 	rm -f test_pace_replay$(EXE)
 	rm -f test_slalom$(EXE) test_slalom_replay$(EXE)
 	rm -f test_track$(EXE) test_track_replay$(EXE)
-	rm -f test_ground$(EXE) test_ground_replay$(EXE) test_ground_run$(EXE)
+	rm -f test_ground$(EXE) test_ground_replay$(EXE) test_ground_run$(EXE) test_localization$(EXE)
 	rm -f test_shared$(EXE) test_bench$(EXE) test_speed_pi$(EXE) test_attitude$(EXE) test_gps$(EXE) test_heading$(EXE) test_heading_ctrl$(EXE) test_geo$(EXE) test_waypoint$(EXE) test_pwm_guard$(EXE) test_course$(EXE) test_route$(EXE) test_gate$(EXE) test_mode_*$(EXE) sim_motor$(EXE)

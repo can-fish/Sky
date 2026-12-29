@@ -104,6 +104,8 @@ static uint8_t cones(sky_ground_run_t *r, const sky_ground_run_config_t *cfg,
                      int32_t *x, int32_t *y)
 {
     if (o->gap_count != r->gaps) { return 0u; }
+    /* 同一穿越记录可重复上报，但不得改写已经确认的方向。 */
+    if (r->passed && o->gap_passed == r->passed && o->gap_side != r->last_side) { return 0u; }
     if (new_frame && o->gap_passed != r->passed)
     {
         if (!r->gap_armed || o->gap_passed != r->passed + 1u || o->gap_passed > r->gaps ||
@@ -167,6 +169,8 @@ void sky_ground_run_step(sky_ground_run_t *r, const sky_ground_run_config_t *cfg
         return;
     }
 
+    /* 先验证通路，避免无效帧提交穿隙、出区或终点进度。 */
+    if (!sky_ground_path_valid(o)) { sky_ground_run_stop(r, SKY_GROUND_PATH_LOST); return; }
     int32_t x = o->path_x_mm, y = o->path_y_mm;
     switch (r->phase)
     {
@@ -281,7 +285,7 @@ void sky_ground_run_step(sky_ground_run_t *r, const sky_ground_run_config_t *cfg
         r->rpm = cruise ? cfg->cruise_rpm : cfg->crawl_rpm;
     }
 
-    if (!target_valid(o->path_x_mm, o->path_y_mm) || !target_valid(x, y))
+    if (!target_valid(x, y))
     {
         sky_ground_run_stop(r, SKY_GROUND_PATH_LOST);
         return;

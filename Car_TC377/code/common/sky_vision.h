@@ -6,12 +6,31 @@
 #define SV_BYTES 15040u
 #define SV_CHUNK 470u
 #define SV_DEFAULT {0, 100, 100, 128}
+#define SV_CAMERA_WORDS 25u
+#define SV_TEST_WORDS (SV_CAMERA_WORDS + 4u)
+#define SV_DMA_WORDS (SV_TEST_WORDS + 4u)
+#define SV_LCD_WORDS (SV_DMA_WORDS + 3u)
+#define SV_PREVIEW_WORDS (SV_LCD_WORDS + 6u)
+#define SV_TEST_BANK_SHIFT 2u
+#define SV_TEST_BANKS 3u
+#define SV_TEST_LCD_PAUSE 1u
+#define SV_TEST_QUIET 2u
+#define SV_LCD_RATE_MASK 0x30u
+#define SV_LCD_5HZ 0x10u
+#define SV_LCD_10HZ 0x20u
+#define SV_LCD_UNSCHEDULED 0x40u
+#define SV_LCD_SINGLE 0x80u
+#define SV_TEST_LEASE_US 2000000u
 typedef struct {
     /* Each single-slot mailbox stays immutable until acknowledged. */
     volatile uint32_t posted, consumed, displayed;
     volatile uint32_t request, captured;
     uint32_t camera_seq, camera_dropped, camera_us;
     uint8_t down[SV_BYTES], up[SV_BYTES];
+    volatile uint32_t diag_request, diag_ready;
+    uint32_t diag[SV_PREVIEW_WORDS];
+    volatile uint32_t test_mode;
+    uint32_t test_us;
 } sky_images_t;
 extern sky_images_t g_sky_images;
 

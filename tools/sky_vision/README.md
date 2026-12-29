@@ -1,5 +1,15 @@
 # 凌空 Sky Vision
 
+## GPS 地图
+
+连接支持命令 15 的 TC377，暂停连续预览，打开主窗口「GPS 地图」。车端和电脑读取同一份主控 RAM 点位，无需相机帧。待机时选择项目，点击「采集 10 帧」，保持车静止至记录完成。橙圈为当前 GPS 位置，列表显示各点相对首点的东、北距离。行驶时可读取，禁止写点和清空。定位及相对里程独立显示，均不作为发车条件。
+
+「保存本场」将快照写入 captures/survey_*.json。清空车端前会弹出确认。清空或断电后主控不再保留上一场点位。「打开记录」仅离线查看，显示的是存档时刻的车位；「返回实时」恢复主控轮询。旧固件仍可使用原采集功能。
+
+新固件的 GPS 地图优先使用命令 16：支持项目入口、出口、顺序、版本号、实时定位图层和待机状态下从 v2 电脑存档加载车载 RAM。地图不写 DFlash。第二轮起采点需连续真实静止证据，等待至少 1 秒及两组不同低速 GNSS 定位；若证据丢失则取消采点，待机编辑、删除、清空仍可使用。旧固件回退到命令 15，保留原有入口和图像/遥测。详见 [Sky P0–P4 交付](../test/sky_localization_delivery.md)。
+
+命令 15 以空请求读取。写请求为动作 u8（1 采点、2 清空）、类型 u8 和当前点表修订号 u32。主控拒绝已落后的修订号。应答为 21 个小端 32 位字和最多 12 条项目记录，字段定义见 survey.py 的 HEADER 和固件 survey_command。每条记录为类型 u8、东向和北向有符号毫米 i32。图像传输和原有遥测协议保持不变。
+
 ## 外场采集与标定
 
 在 ADS 重新编译并烧录 Car_TC377，TC264 无需改动。隔离动力，保持主控待机相机页，退出 LCD 回放，暂停主窗口连续预览。打开 `tools/SkyVision.exe`，选择 miniWiggler 和 921600，连接后点「外场采集与标定」。新命令保留原有待机、动力空闲及遥测新鲜度检查，不能用于行驶中采集或直接控制转向。
@@ -133,7 +143,7 @@ python -m venv .skyenv
 .skyenv/Scripts/python.exe -m pip install -r tools/sky_vision/requirements.txt
 New-Item -ItemType Directory -Force .skybuild
 gcc -O3 -shared -static -Wall -Wextra -Werror tools/sky_vision/cone_host.c -o tools/sky_vision/sky_cones.dll
-gcc -std=c99 -Wall -Wextra -Werror -shared -ICar_TC377 tools/test/vision_bridge.c Car_TC377/code/app/sky_menu.c Car_TC377/code/app/sky_display.c Car_TC377/code/common/sky_shared.c -o .skybuild/bridge.dll
+gcc -std=c99 -Wall -Wextra -Werror -shared -ICar_TC377 tools/test/vision_bridge.c Car_TC377/code/app/sky_menu.c Car_TC377/code/app/sky_survey.c Car_TC377/code/estimator/sky_geo.c Car_TC377/code/app/sky_display.c Car_TC377/code/common/sky_shared.c -o .skybuild/bridge.dll
 .skyenv/Scripts/python.exe tools/sky_vision/test_window.py
 gcc -std=c99 -Wall -Wextra -Werror -O2 tools/test/test_vision_store.c -o .skybuild/test_store.exe
 .skybuild/test_store.exe

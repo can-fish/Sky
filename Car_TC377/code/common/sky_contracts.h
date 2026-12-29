@@ -76,7 +76,8 @@ typedef enum {
 typedef struct {
     sky_front_range_t front;
     sky_dl1b_status_t status;
-    uint8_t raw_status;
+    uint16_t raw_mm; /* latest complete register sample, diagnostic only */
+    uint8_t raw_status, status_byte;
     /* Timeout snapshot only. polls counts READY reads within the deadline. */
     uint8_t polls, timeout_stage, regs_ok, mux, gpio, mode, stream;
     /* Frame diagnostics: counters are cumulative since driver startup. */

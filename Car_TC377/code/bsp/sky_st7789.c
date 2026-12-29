@@ -1,5 +1,6 @@
 #include "code/bsp/sky_st7789.h"
 #include "code/bsp/sky_mt9v03x.h"
+#include "code/common/sky_vision.h"
 #include "IfxPort.h"
 #include "IfxScuWdt.h"
 #include "Qspi/Std/IfxQspi.h"
@@ -10,7 +11,7 @@
 #define RESET_PIN 1u
 #define CS 2u
 #define BACKLIGHT 4u
-static uint32_t header8, header16;
+static uint32_t header8, header16, header32;
 
 static void pin(uint8_t p, uint8_t high)
 {
@@ -92,6 +93,8 @@ uint8_t sky_lcd_init(void)
     header8 = cfg.U;
     cfg.B.DL = 15;
     header16 = cfg.U;
+    cfg.B.DL = 31;
+    header32 = cfg.U;
     IfxPort_PadDriver pad = IfxPort_PadDriver_cmosAutomotiveSpeed2;
     IfxQspi_initMtsrOutPin(&IfxQspi2_MTSR_P15_5_OUT, IfxPort_OutputMode_pushPull, pad);
     IfxQspi_initSclkOutPin(&IfxQspi2_SCLK_P15_3_OUT, IfxPort_OutputMode_pushPull, pad);
@@ -112,25 +115,78 @@ uint8_t sky_lcd_init(void)
     return ok;
 }
 
-uint8_t sky_lcd_line(uint16_t x, uint16_t y, const uint16_t *pixels, unsigned count)
+/* QSPI2 has four TX entries. Each short frame uses one BACON and one DATA.
+ * GPIO CS stays low, MSB first, so a 32-bit frame carries two RGB565 pixels.
+ * Drain every RX word before changing the window, D/C or CS. */
+static uint8_t pixel_block(const uint16_t *p, unsigned count, uint8_t single)
 {
+    while (!single && count>=4u)
+    {
+        uint32_t a=((uint32_t)p[0]<<16) | p[1];
+        uint32_t b=((uint32_t)p[2]<<16) | p[3];
+        LCD_BUS->BACONENTRY.U=header32;
+        LCD_BUS->DATAENTRY[0].U=a;
+        LCD_BUS->BACONENTRY.U=header32;
+        LCD_BUS->DATAENTRY[0].U=b;
+        for (unsigned spins=0;;++spins)
+        {
+            Ifx_QSPI_STATUS status=LCD_BUS->STATUS;
+            if (status.B.ERRORFLAGS || spins>=2048u) { return 0; }
+            if (status.B.RXFIFOLEVEL>=2u) { break; }
+        }
+        (void)LCD_BUS->RXEXIT.U;
+        (void)LCD_BUS->RXEXIT.U;
+        p+=4;
+        count-=4;
+    }
+    for (unsigned i=0;i<count;++i) {
+        if (!transfer(header16,p[i])) { return 0; }
+    }
+    return 1;
+}
+
+uint8_t sky_lcd_line(uint16_t x, uint16_t y, const uint16_t *pixels, unsigned count, uint8_t mode)
+{
+    /* CPU1 retries the same frozen row after DEFER. Reopen a window for
+     * just the unsent suffix so no bus transaction spans a camera frame. */
+    static unsigned resume;
     if (x >= SKY_LCD_WIDTH || y >= SKY_LCD_HEIGHT || !count || count > SKY_LCD_WIDTH - x)
     {
         return 0;
     }
+    unsigned i=resume;
+    if (i>=count) { return SKY_LCD_ERROR; }
+#if SKY_CAMERA_MODE == 2
+    if (!(mode & SV_LCD_UNSCHEDULED)) {
+        sky_mt9v03x_poll();
+        if (g_sky_camera_stats.lcd_hold) {
+            ++g_sky_camera_stats.deferred_lines;
+            return SKY_LCD_DEFER;
+        }
+    }
+#endif
     x += SKY_LCD_X_OFFSET;
     y += SKY_LCD_Y_OFFSET;
     pin(CS, 0);
-    uint8_t ok = command(0x2a) && transfer(header16, x) && transfer(header16, x + count - 1u) &&
+    uint8_t ok = command(0x2a) && transfer(header16, x+i) && transfer(header16, x + count - 1u) &&
                  command(0x2b) && transfer(header16, y) && transfer(header16, y) && command(0x2c);
-    for (unsigned i = 0; ok && i < count; ++i)
+    while (ok && i<count)
     {
-        ok = transfer(header16, pixels[i]);
+        unsigned n=count-i;
+        if (n>32u) { n=32u; }
+        ok=pixel_block(pixels+i,n,mode & SV_LCD_SINGLE);
+        i+=n;
 #if SKY_CAMERA_MODE == 2
-        /* FV edges are polled, even during a full-width display transfer. */
-        if ((i & 31u) == 31u) { sky_mt9v03x_poll(); }
+        sky_mt9v03x_poll();
+        if (ok && i<count && !(mode & SV_LCD_UNSCHEDULED) && g_sky_camera_stats.lcd_hold) {
+            pin(CS,1);
+            resume=i;
+            ++g_sky_camera_stats.deferred_lines;
+            return SKY_LCD_DEFER;
+        }
 #endif
     }
+    resume=0;
     pin(CS, 1);
     return ok;
 }

@@ -11,10 +11,15 @@ void sky_menu_enable(sky_bench_t *b)
     sky_bench_enable_timer(b);
 }
 
-static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_t *tune, uint32_t now)
+static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_t *tune,
+                    const sky_map_t *map, uint32_t now)
 {
     sky_panel_data_t p = {
         .time_us = now, .generation = m->generation,
+        .map = *map,
+        .odo_x = (int32_t)b->odometry.x_mm, .odo_y = (int32_t)b->odometry.y_mm,
+        .fused_x=(int32_t)b->pose.out.x_mm,.fused_y=(int32_t)b->pose.out.y_mm,
+        .pose_state=b->pose.out.state,.map_edit=m->map_edit,.map_cursor=m->map_cursor,
         .page = m->page, .selected = m->selected,
         .timed = b->timer == TIMER_RUN ? b->menu.timed : m->timed,
         .timed_save = m->timed_save,
@@ -37,6 +42,11 @@ static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_
         .fb = b->feedback.state, .rpm = b->feedback.rpm, .target = b->speed.target_rpm,
         .servo = b->servo.ready, .pulse = b->servo.pulse_us
     };
+    /* TASKING E231: evaluate runtime predicates outside the aggregate initializer. */
+    p.odo_valid = b->odometry.valid && b->odometry.continuity;
+    p.scaled = b->odometry.mm_per_turn > 0;
+    p.fused_valid = b->pose.out.position_valid && b->pose.out.frame == SKY_POSE_FRAME_MAP &&
+                    b->map_origin.valid && b->map_origin.generation == m->map_origin_epoch;
     /* A page switch can precede CPU0's first check of the new selection. */
     if (m->page == UI_AUTO_TEST && b->app == SKY_APP_STANDBY &&
         (b->menu.generation != m->generation || !sky_trial_equal(b->menu.trial, m->trial)))
@@ -103,6 +113,10 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     sky_menu_t *m = &w->menu;
     const sky_bench_t *b = &w->view;
     uint8_t old = m->page;
+    uint8_t idle = b->app == SKY_APP_STANDBY && b->motor.state == SKY_BLDC_IDLE && !b->trial.active;
+    uint8_t stationary=idle && b->motion.state==SKY_ODO_STATIONARY &&
+        b->motion.ready && sky_fresh_ms(now,b->motion.t_us,SKY_AGE_CONTROL_MS);
+    sky_survey_update_ex(&w->survey,&b->gps,now,idle,stationary);
     if (missed || b->app == SKY_APP_RUN)
     {
         m->armed = m->count = 0;
@@ -110,13 +124,15 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     uint8_t event = b->app == SKY_APP_RUN ? 0 : button(m, b->keys);
     if (old == UI_MENU)
     {
-        if (event == SKY_KEY_DRIVE) { m->selected = (m->selected + UI_AUTO_TEST - 1u) % UI_AUTO_TEST; }
-        if (event == SKY_KEY_LEFT) { m->selected = (m->selected + 1u) % UI_AUTO_TEST; }
+        if (event == SKY_KEY_DRIVE) { m->selected = (m->selected + UI_MAP - 1u) % UI_MAP; }
+        if (event == SKY_KEY_LEFT) { m->selected = (m->selected + 1u) % UI_MAP; }
         if (event == SKY_KEY_RIGHT) { m->page = m->selected + 1u; }
         if (event == SKY_KEY_CALIBRATE) { m->page = UI_CAMERA; }
     }
     else if (event == SKY_KEY_CALIBRATE)
     {
+        if (old == UI_MAP && w->survey.map.state == MAP_CONFIRM) { w->survey.map.state = MAP_IDLE; }
+        if (old == UI_MAP && m->map_edit) { m->map_edit=0; return; }
         if (old == UI_SETUP && (m->timed_save == TIMED_DIRTY || m->timed_save == TIMED_SAVE_FAILED))
         {
             uint8_t ok = !missed && b->timed_enabled && b->app == SKY_APP_STANDBY &&
@@ -125,6 +141,40 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
             m->timed_save = ok ? TIMED_SAVED : TIMED_SAVE_FAILED;
         }
         m->page = UI_MENU;
+    }
+    else if (old == UI_MAP && event && idle)
+    {
+        sky_map_t *map = &w->survey.map;
+        static const sky_map_action_t actions[]={SKY_MAP_ENTRY,SKY_MAP_EXIT,SKY_MAP_DELETE,
+            SKY_MAP_MOVE,SKY_MAP_ORIGIN,SKY_MAP_CLEAR};
+        if (map->count && m->map_cursor>=map->count) { m->map_cursor=map->count-1u; }
+        if (map->state==MAP_CONFIRM && event==SKY_KEY_RIGHT && m->map_edit==6u) {
+            sky_survey_action(&w->survey,SKY_MAP_CLEAR,0,now);
+            m->map_edit=m->map_cursor=0u;
+        } else if (m->map_edit) {
+            if (event==SKY_KEY_LEFT) {
+                if (map->state==MAP_CONFIRM) { map->state=MAP_IDLE; }
+                m->map_edit=m->map_edit%6u+1u;
+            } else if (event==SKY_KEY_DRIVE && map->count) {
+                m->map_cursor=(m->map_cursor+1u)%map->count;
+            } else if (event==SKY_KEY_RIGHT && map->state!=MAP_COLLECT) {
+                sky_map_action_t op=actions[m->map_edit-1u];
+                if (op==SKY_MAP_CLEAR) { sky_survey_action(&w->survey,SKY_MAP_CONFIRM_CLEAR,0,now); }
+                else if (op!=SKY_MAP_MOVE || m->map_cursor) {
+                    if (sky_survey_edit(&w->survey,op,m->map_cursor,
+                                        m->map_cursor ? m->map_cursor-1u : 0u,now) && op==SKY_MAP_MOVE) {
+                        --m->map_cursor;
+                    }
+                }
+            }
+        } else if (event==SKY_KEY_RIGHT && map->state!=MAP_COLLECT) {
+            m->map_edit=1u;
+            m->map_cursor=0u;
+        } else if (event==SKY_KEY_LEFT) {
+            sky_survey_action(&w->survey,0,(map->selected+1u)%MARK_TYPES,now);
+        } else if (event==SKY_KEY_DRIVE) {
+            sky_survey_action(&w->survey,SKY_MAP_ADD,map->selected,now);
+        }
     }
     else if (old == UI_CAMERA && event == SKY_KEY_RIGHT) { m->page = UI_VISION; }
     else if (old == UI_VISION && event) { sky_vision_key(w,event); }
@@ -163,6 +213,10 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     }
     if (m->page != UI_CAMERA && m->page != UI_VISION) { w->tune.replay=0; }
     if (old != m->page) { ++m->generation; m->armed = 0; m->field = 0u; }
+    w->out.map_origin = (sky_pose_origin_t){
+        .lat_e7=w->survey.origin.lat,.lon_e7=w->survey.origin.lon,
+        .generation=w->survey.origin_epoch,.valid=w->survey.origin_valid };
+    m->map_origin_epoch=w->survey.origin_epoch;
     w->out.page = m->page;
     w->out.generation = m->generation;
     w->out.selected = m->selected;
@@ -170,7 +224,7 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     w->out.trial = m->trial;
     if (now - m->last_update >= 50000u || old != m->page)
     {
-        publish(b, m, &w->tune, now);
+        publish(b, m, &w->tune, &w->survey.map, now);
         m->last_update = now;
     }
 }

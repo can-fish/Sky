@@ -105,3 +105,50 @@ assert raw is None and record["lat_e7"] is None
 board.init_board()
 print("PASS: TC377 synchronized raw frame, signed telemetry, stale GPS, standby lock")
 print("PASS: serial CRC, lock, menu, persistence, camera, LCD 15040 pixels x 3 modes")
+
+from survey import COMMAND, REGION, decode, decode_regions
+import struct
+dev.info()
+board.press(8)
+board.press(1)
+board.press(4)
+assert dev.info().page == 8
+board.survey_fix(100,0)
+board.press(2)
+board.press(1)
+for i in range(1,11):
+    board.survey_fix(100+i,0)
+fields, points = decode(dev.call(15))
+assert points == [(1,0,0)] and fields[7] != 0
+h,r=decode_regions(dev.call(16))
+assert h[0]==2 and h[6]==1 and r[0][7]==1 and r[0][8]==0
+old_rev=h[1]
+response=dev.call(16,COMMAND.pack(5,0,0,old_rev))
+assert decode_regions(response)[0][3]==1
+for i in range(11,21):
+    board.survey_fix(100+i,100)
+h,r=decode_regions(dev.call(16))
+assert h[1]!=old_rev and r[0][8]==1
+rejects(1,lambda:dev.call(16,COMMAND.pack(6,0,0,old_rev)))
+archive=COMMAND.pack(11,len(r),0,h[1])+struct.pack("<2i",*h[7:9])+b"".join(REGION.pack(*q) for q in r)
+h2,r2=decode_regions(dev.call(16,archive))
+assert r2==r and h2[1]!=h[1]
+fields,points=decode(dev.call(15))
+clear_map = struct.pack("<BBI",2,0,fields[1])
+board.simulate(0,1)
+assert decode(dev.call(15))[0][2] == 0
+rejects(2, lambda:dev.call(15,clear_map))
+board.simulate(0,0)
+rejects(1,lambda:dev.call(16,archive))
+board.press(4)
+for _ in range(5):
+    board.press(2)
+board.press(4)
+assert decode(dev.call(15))[1] == points
+board.press(4)
+fields,points = decode(dev.call(15))
+assert not points and fields[7:9] == (0,0)
+rejects(1,lambda:dev.call(15,clear_map))
+board.init_board()
+board.simulate(1,0)
+print("PASS: LCD map keys, RAM reset, stale revision and run lock")

@@ -2,6 +2,7 @@
 #include "code/bsp/sky_mt9v03x.h"
 #include "code/bsp/sky_dl1b.h"
 #include "code/common/sky_shared.h"
+#include "code/common/sky_stamp.h"
 #include "code/app/sky_app.h"
 #include "code/safety/sky_gate.h"
 #include "code/actuator/sky_bldc_feedback.h"
@@ -40,6 +41,10 @@ static uint16_t glyph(uint16_t cp)
 
 typedef struct { uint16_t text[COLS]; uint16_t fg, bg; } row_t;
 volatile uint32_t g_sky_lcd_frames, g_sky_lcd_errors;
+sky_preview_stats_t g_sky_preview_stats;
+enum { PREVIEW_NONE, PREVIEW_LIVE, PREVIEW_HELD, PREVIEW_EXPIRED, PREVIEW_MISSING };
+static uint8_t preview_state;
+static uint32_t preview_seq, preview_age;
 #if defined(__TASKING__)
 #pragma section farbss "bss_cpu1"
 #endif
@@ -54,7 +59,9 @@ static uint8_t preview[SKY_CAMERA_HEIGHT][SKY_CAMERA_WIDTH];
 static sky_panel_data_t panel;
 static uint32_t started;
 static unsigned line;
-static uint8_t drawing, live, was_live;
+static uint8_t drawing, live, was_live, trim_text;
+static uint8_t mapping, was_mapping;
+static const char *const projects[] = {"起点","锥桶","坡道","草坪","颠簸","大桶","绕行","终点"};
 
 static void label(unsigned r, unsigned col, const char *s)
 {
@@ -176,7 +183,15 @@ static void trial_page(void)
     {
         label(9, 0, "原因"); label(9, 8, NAME(reason, panel.result)); rows[9].fg = AMBER;
     }
-    if (running) { label(11, 0, "任意键停车"); }
+    if (running) {
+        label(11, 0, "任意键停车");
+        if (panel.map.near_id) {
+            label(10,0,"GPS 近");
+            label(10,7,NAME(projects,panel.map.mark[panel.map.near_id-1u].type));
+            value(10,12,(panel.map.near_mm+500u)/1000u,1);
+            label(10,17,"米");
+        }
+    }
     else if (panel.app == SKY_APP_FAULT || panel.app == SKY_APP_FINISHED)
     {
         label(11, 0, "S2 确认       S5 菜单");
@@ -201,6 +216,84 @@ static void driver_status(unsigned row,unsigned col,uint8_t code)
     label(row,col,NAME(names,code));
 }
 
+static int map_x[SKY_MARKS+1], map_y[SKY_MARKS+1], fused_x, fused_y;
+static void map_page(void)
+{
+    static const char *const state[] = {"待采点","采集中","已记录","等待定位","漂移过大","点位已满","再按S4清空","已清空"};
+    const sky_map_t *m = &panel.map;
+    int32_t extent = 5000;
+    for (unsigned i=0; i<=m->count; ++i) {
+        sky_mark_t p = i == m->count ? m->car : m->mark[i];
+        int x = p.east, y = p.north;
+        map_x[i] = x;
+        map_y[i] = y;
+        if (x < 0) { x = -x; }
+        if (y < 0) { y = -y; }
+        if (x > extent) { extent = x; }
+        if (y > extent) { extent = y; }
+    }
+    if (panel.fused_valid) {
+        int32_t ex=panel.fused_x<0 ? -panel.fused_x : panel.fused_x;
+        int32_t ny=panel.fused_y<0 ? -panel.fused_y : panel.fused_y;
+        if (ex>extent) { extent=ex; }
+        if (ny>extent) { extent=ny; }
+        fused_x=80+panel.fused_x*70/extent;
+        fused_y=100-panel.fused_y*70/extent;
+    }
+    for (unsigned i=0; i<=m->count; ++i) {
+        map_x[i] = 80 + map_x[i]*70/extent;
+        map_y[i] = 100 - map_y[i]*70/extent;
+    }
+    label(1,17,m->live ? "GPS 已定位" : "GPS 无定位");
+    label(2,17,"北上 东右");
+    label(3,17,"半径"); value(3,22,(extent+999)/1000,1); label(3,27,"米");
+    label(4,17,"点数"); value(4,22,m->count,1); label(4,25,"/12");
+    label(5,17,"选"); label(5,20,NAME(projects,m->selected));
+    label(6,17,NAME(state,m->state)); rows[6].fg=AMBER;
+    if (m->state == MAP_COLLECT) { value(6,24,m->samples,1); label(6,26,"/10"); }
+    if (m->near_id) {
+        label(7,17,"近"); value(7,20,m->near_id,1);
+        label(7,23,NAME(projects,m->mark[m->near_id-1u].type));
+        value(8,17,(m->near_mm+500u)/1000u,1); label(8,22,"米");
+    }
+    if (!panel.scaled) { label(9,1,"里程待标定"); }
+    else {
+        label(9,1,"X"); value(9,3,panel.odo_x,panel.odo_valid);
+        label(9,14,"Y"); value(9,16,panel.odo_y,panel.odo_valid); label(9,27,"MM");
+    }
+    if (panel.map_edit) {
+        static const char *const edit[]={"","ENTRY","EXIT","DELETE","MOVE","ORIGIN","CLEAR"};
+        label(10,1,NAME(edit,panel.map_edit)); value(10,14,panel.map_cursor+1u,m->count!=0u);
+        label(11,1,"S2 IDX  S3 OP  S4 OK  S5 BACK");
+    } else {
+        label(10,1,"S2 GPS  S3 TYPE  S4 EDIT  S5 BACK");
+        label(11,1,"POSE"); value(11,8,panel.pose_state,1);
+    }
+}
+
+static void map_line(int y)
+{
+    for (int x=0; x<160; ++x) {
+        pixels[x] = (x==80 || y==100 || !x || x==159 || y==20 || y==179) ? STRIPE : DARK;
+    }
+    if (panel.fused_valid && y>=fused_y-3 && y<=fused_y+3) {
+        pixels[fused_x]=0x3dffu;
+        if (y==fused_y) { for (int d=-3;d<=3;++d) { pixels[fused_x+d]=0x3dffu; } }
+    }
+    for (unsigned i=0; i<=panel.map.count; ++i) {
+        int x=map_x[i], dy=y-map_y[i];
+        if (i==panel.map.count) {
+            if (!panel.map.live || dy < -5 || dy > 5) { continue; }
+            pixels[x] = AMBER;
+            if (!dy) { for (int k=-5;k<=5;++k) { pixels[x+k]=AMBER; } }
+        } else if (dy>=-3 && dy<=3) {
+            for (int k=-3;k<=3;++k) {
+                if (k*k+dy*dy<=10) { pixels[x+k] = i+1u==panel.map.near_id ? WHITE : TEAL; }
+            }
+        }
+    }
+}
+
 static void compose(uint32_t now)
 {
     static const char *const app[] = {"启动","自检","待机","运行","完成","故障"};
@@ -210,7 +303,7 @@ static void compose(uint32_t now)
     static const char *const fb[] = {"关闭","等待","同步","正常","过期","异常","中断"};
     static const char *const camera[] = {"关闭","总线忙","无应答","已识别","型号错误","配置错","无图像","坏帧","实时"};
     static const char *const titles[] = {"主菜单","相机预览","传感器状态","定时设置","定时试车",
-                                        "视觉","自主设置","自主试车"};
+                                        "视觉","自主设置","自主试车","GPS 地图"};
     static const char *const timer[] = {"就绪","剩余","时间到","按键停车","通信中断","超速停车","请检查"};
     for (unsigned r = 0; r < ROWS; ++r)
     {
@@ -229,7 +322,10 @@ static void compose(uint32_t now)
     detected=0;
     drawing_id=0;
     was_live = live;
+    was_mapping = mapping;
+    mapping = 0;
     live = 0;
+    preview_state=PREVIEW_NONE;
     if (!sky_panel_get(&panel) || now - panel.time_us > 300000u)
     {
         label(0, 0, "显示数据超时");
@@ -242,15 +338,26 @@ static void compose(uint32_t now)
 #endif
     const char *cam_name = NAME(camera, cam.status);
 #if SKY_CAMERA_MODE == 2
-    if (cam.status == SKY_CAMERA_FRAME_READY)
+    /* Only the LCD camera page may retain the most recent complete frame
+     * across a rejected attempt. Never give a held image to control or UART. */
+    uint8_t hold=panel.page==UI_CAMERA && cam.seq &&
+        (cam.status==SKY_CAMERA_BAD_FRAME || cam.status==SKY_CAMERA_NO_FRAME);
+    uint8_t expired=0;
+    if (cam.status == SKY_CAMERA_FRAME_READY || hold)
     {
-        if (now - cam.t_capture_us > 150000u) { cam_name = "过期"; }
+        if (!sky_fresh_ms(now,cam.t_capture_us,150u)) { cam_name = "过期"; expired=1; }
         else if (panel.page == UI_CAMERA || panel.page == UI_DRIVE || panel.page == UI_VISION)
         {
             /* CPU1 only: DMA targets the other slot. Freeze pixels across line updates. */
             memcpy(preview, g_sky_camera_pixels[cam.latest_slot], sizeof(preview));
             live = 1;
         }
+    }
+    if (panel.page==UI_CAMERA && !panel.tune.replay) {
+        preview_state=expired ? PREVIEW_EXPIRED : !live ? PREVIEW_MISSING :
+                      hold ? PREVIEW_HELD : PREVIEW_LIVE;
+        preview_seq=cam.seq;
+        preview_age=sky_age_us(now,cam.t_capture_us);
     }
 #endif
     if (panel.tune.replay && (panel.page==UI_CAMERA || panel.page==UI_VISION))
@@ -283,7 +390,7 @@ static void compose(uint32_t now)
     if (panel.fault) { rows[0].fg = AMBER; }
     if (panel.page == UI_MENU)
     {
-        for (unsigned i = 0; i < UI_AUTO_TEST; ++i)
+        for (unsigned i = 0; i < UI_MAP; ++i)
         {
             unsigned r = 1 + i;
             label(r, 4, titles[i+1]);
@@ -303,6 +410,7 @@ static void compose(uint32_t now)
         }
         else { label(11, 1, panel.timed_save == TIMED_SAVED ? "动力已锁定  定时已保存" : "动力已锁定"); }
     }
+    else if (panel.page == UI_MAP) { mapping = 1; map_page(); }
     else if (panel.page == UI_AUTO_SETUP || panel.page == UI_AUTO_TEST) { trial_page(); }
     else if (panel.page == UI_SETUP)
     {
@@ -489,6 +597,11 @@ static void render_text(const row_t *r, unsigned y)
 
 uint8_t sky_display_poll(uint32_t now)
 {
+    return sky_display_poll_test(now,0u);
+}
+
+uint8_t sky_display_poll_test(uint32_t now, uint8_t mode)
+{
     /* Service the UART mailbox independently of the 15 Hz LCD refresh. */
     sky_images_t *mail=&g_sky_images;
     uint32_t request=mail->request;
@@ -498,7 +611,7 @@ uint8_t sky_display_poll(uint32_t now)
         mail->camera_seq=0;
 #if SKY_CAMERA_MODE == 2
         sky_camera_diagnostics_t cam=g_sky_camera;
-        if (cam.status==SKY_CAMERA_FRAME_READY && now-cam.t_capture_us<=150000u &&
+        if (cam.status==SKY_CAMERA_FRAME_READY && sky_fresh_ms(now,cam.t_capture_us,150u) &&
             now-panel.time_us<=300000u && !panel.tune.replay &&
             (panel.page==UI_CAMERA || panel.page==UI_VISION))
         {
@@ -510,11 +623,18 @@ uint8_t sky_display_poll(uint32_t now)
 #endif
         sky_store_release(&mail->captured,request);
     }
+    /* Stop between rows. Never acknowledge an unfinished panel or discard
+     * its rendering state. UART image requests above are still serviced. */
+    if (mode & SV_TEST_LCD_PAUSE) { return 0; }
     if (!drawing)
     {
-        if (g_sky_lcd_frames && now - started < 66667u) { return 0; }
+        unsigned rate=mode & SV_LCD_RATE_MASK;
+        uint32_t interval=rate==SV_LCD_5HZ ? 200000u : rate==SV_LCD_10HZ ? 100000u : 66667u;
+        if (g_sky_lcd_frames && now - started < interval) { return 0; }
         started = now;
         compose(now);
+        /* Keep row geometry fixed even if the test lease expires mid-row. */
+        trim_text=panel.page==UI_CAMERA && !was_mapping && !(mode & SV_LCD_SINGLE);
         line = 0;
         drawing = 1;
     }
@@ -529,7 +649,8 @@ uint8_t sky_display_poll(uint32_t now)
     {
         unsigned r = line/20u;
         uint8_t image = r >= 3u && r < 7u;
-        if (!(image && (live || was_live)) && !memcmp(&rows[r], &old[r], sizeof(row_t)))
+        if (!((mapping || was_mapping) && r >= 1u && r <= 8u) &&
+            !(image && (live || was_live)) && !memcmp(&rows[r], &old[r], sizeof(row_t)))
         {
             line += 20u;
             continue;
@@ -558,8 +679,26 @@ uint8_t sky_display_poll(uint32_t now)
                 }
             }
         }
-        else { render_text(&rows[r], line % 20u); }
-        if (!sky_lcd_line((uint16_t)x0, (uint16_t)line, &pixels[x0], width))
+        else {
+            render_text(&rows[r], line % 20u);
+            /* Counters and range usually change by only one or two digits.
+             * Keep a full-width repaint for page, colour and overlay changes.
+             * Include one extra cell for the right half of a wide glyph. */
+            if (trim_text && !image && rows[r].fg==old[r].fg && rows[r].bg==old[r].bg) {
+                unsigned first=0, end=COLS;
+                while (first<end && rows[r].text[first]==old[r].text[first]) { ++first; }
+                while (end>first && rows[r].text[end-1u]==old[r].text[end-1u]) { --end; }
+                if (first<end) {
+                    if (end<COLS) { ++end; }
+                    x0=first*10u;
+                    width=(end-first)*10u;
+                }
+            }
+        }
+        if (mapping && r >= 1u && r <= 8u) { map_line((int)line); }
+        uint8_t sent=sky_lcd_line((uint16_t)x0, (uint16_t)line, &pixels[x0], width, mode);
+        if (sent==SKY_LCD_DEFER) { return 1; }
+        if (sent!=SKY_LCD_DONE)
         {
             ++g_sky_lcd_errors;
             return 1;
@@ -568,6 +707,15 @@ uint8_t sky_display_poll(uint32_t now)
         return 1;
     }
     sky_store_release(&g_sky_images.displayed,drawing_id);
+    /* Count the frozen decision only after the final row was transmitted. */
+    if (preview_state!=PREVIEW_NONE) {
+        if (preview_state==PREVIEW_LIVE) { ++g_sky_preview_stats.live; }
+        else if (preview_state==PREVIEW_HELD) { ++g_sky_preview_stats.held; }
+        else if (preview_state==PREVIEW_EXPIRED) { ++g_sky_preview_stats.expired; }
+        else { ++g_sky_preview_stats.missing; }
+        g_sky_preview_stats.last_seq=preview_seq;
+        g_sky_preview_stats.last_age_us=preview_age;
+    }
     ++g_sky_lcd_frames;
     drawing = 0;
     sky_panel_stamp_t ack = { .generation = panel.generation, .time_us = panel.time_us,

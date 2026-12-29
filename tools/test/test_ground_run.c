@@ -162,8 +162,51 @@ static void observation_failures(void)
     CHECK(f.run.result == SKY_GROUND_PATH_LOST && !f.run.rpm, "a valid gap cannot override a lost corridor");
 }
 
+static void progress_checks(void)
+{
+    fixture_t f = start();
+    approach(&f);
+    set_cones(&f);
+    confirm_view(&f, SKY_VIEW_CONES);
+    f.obs.gap_passed = 1u;
+    f.obs.gap_side = 1;
+    f.obs.gap_target = 2u;
+    frame(&f, SKY_VIEW_CONES);
+    fixture_t first = f;
+    f.obs.gap_side = -1;
+    frame(&f, SKY_VIEW_CONES);
+    CHECK(f.run.result == SKY_GROUND_GAP && f.run.passed == 1u && !f.run.rpm,
+          "same crossing cannot change its direction");
+
+    f = first;
+    f.obs.gap_passed = 2u;
+    frame(&f, SKY_VIEW_CONES);
+    CHECK(f.run.result == SKY_GROUND_GAP && f.run.passed == 1u,
+          "successive crossings must alternate");
+
+    f = first;
+    f.obs.gap_passed = 2u;
+    f.obs.gap_side = -1;
+    f.obs.path_x_mm = 0;
+    frame(&f, SKY_VIEW_CONES);
+    CHECK(f.run.result == SKY_GROUND_PATH_LOST && f.run.passed == 1u,
+          "invalid corridor cannot commit a crossing");
+
+    f = first;
+    f.obs.gap_passed = 2u;
+    f.obs.gap_side = -1;
+    frame(&f, SKY_VIEW_CONES);
+    frame(&f, SKY_VIEW_EXIT);
+    frame(&f, SKY_VIEW_EXIT);
+    f.obs.path_x_mm = 0;
+    frame(&f, SKY_VIEW_EXIT);
+    CHECK(f.run.result == SKY_GROUND_PATH_LOST && !f.run.completed && !f.run.traversed_cones,
+          "invalid third exit frame cannot commit an element");
+}
+
 int main(void)
 {
+    progress_checks();
     for (unsigned i = 0; i < 4; ++i) { route(i); }
     observation_failures();
     return sky_test_result();

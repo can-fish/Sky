@@ -735,6 +735,15 @@ derivative tc37
                 select "(.bss.sky_shared_nc|.bss.sky_shared_nc.*)";
             }
 
+            /* DMA test rings: dedicated non-cached aliases, never CPU0 shared RAM. */
+            group SKY_CAM1_NC (ordered, align=32768, attributes=rw, run_addr=mem:cpu1_dlmu/not_cached)
+            {
+                select "(.bss.sky_cam1_nc|.bss.sky_cam1_nc.*)";
+            }
+            group SKY_CAM2_NC (ordered, align=32768, attributes=rw, run_addr=mem:cpu2_dlmu/not_cached)
+            {
+                select "(.bss.sky_cam2_nc|.bss.sky_cam2_nc.*)";
+            }
             /*LMU Data sections*/
             group
             {

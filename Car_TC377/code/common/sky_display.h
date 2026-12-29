@@ -3,6 +3,7 @@
 #include "code/common/sky_contracts.h"
 #include "code/common/sky_trial.h"
 #include "code/common/sky_vision.h"
+#include "code/common/sky_survey.h"
 
 #ifndef SKY_TFT_ENABLED
 #define SKY_TFT_ENABLED 1
@@ -62,7 +63,7 @@ static inline uint8_t sky_timed_equal(sky_timed_config_t a, sky_timed_config_t b
 typedef enum { TIMER_IDLE, TIMER_RUN, TIMER_DONE, TIMER_KEY, TIMER_LINK, TIMER_FAST, TIMER_FAULT } sky_timer_state_t;
 
 typedef enum { UI_MENU, UI_CAMERA, UI_SENSORS, UI_SETUP, UI_DRIVE,
-               UI_VISION, UI_AUTO_SETUP, UI_AUTO_TEST } sky_page_t;
+               UI_VISION, UI_AUTO_SETUP, UI_AUTO_TEST, UI_MAP } sky_page_t;
 typedef struct {
     uint32_t time_us, generation, rpm, target, speed_mm_s;
     sky_timed_config_t timed;
@@ -77,6 +78,10 @@ typedef struct {
     uint8_t field, timer, driver_diag, fault_driver_diag, timed_save, pwm_rearm;
     sky_tuning_t tune;
     sky_dl1b_sample_t tof;
+    sky_map_t map;
+    int32_t odo_x, odo_y, fused_x, fused_y;
+    uint8_t fused_valid, pose_state, map_edit, map_cursor;
+    uint8_t odo_valid, scaled;
     int16_t roll, pitch, yaw;
     uint16_t pulse;
     uint8_t page, selected, app, fault, ground;
@@ -95,6 +100,8 @@ typedef struct {
     sky_trial_config_t trial;
     uint8_t field, panel_fresh, timed_save;
     uint8_t enabled, page, selected, candidate, count, armed, start_held, running, manual;
+    uint8_t map_edit, map_cursor;
+    uint32_t map_origin_epoch;
 } sky_menu_t;
 
 #endif

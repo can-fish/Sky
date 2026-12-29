@@ -20,12 +20,13 @@ typedef struct {
     uint8_t gap_count;       /* 锥桶区的间隙总数，识别完整后给出 */
     uint8_t gap_target;      /* 当前可跟踪间隙，1 开始；0 使用通路前视点 */
     uint8_t gap_passed;      /* 视觉确认后轴已穿过的最近有限间隙，维持到下一间隙 */
-    int8_t gap_side;         /* 该次穿越方向，左 -1，右 +1 */
+    int8_t gap_side;         /* 最近穿越方向，左 -1，右 +1；锥桶区内与非零 gap_passed 一同保持 */
     uint16_t entry_mm;       /* APPROACH 时到入口的前向距离 */
     int16_t path_x_mm;       /* 无可行通路时填 0，不能用旧值代替 */
     int16_t path_y_mm;
     int16_t gap_x_mm;
     int16_t gap_y_mm;
+    uint8_t project_kind, project_evidence; /* Optional typed project evidence, zero = unspecified evidence. */
     uint16_t gap_width_mm;   /* 当前间隙扣除桶底后的可用净宽 */
 } sky_ground_observation_t;
 

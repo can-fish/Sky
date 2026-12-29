@@ -470,8 +470,8 @@ static void test_menu(void)
     CHECK(worker.out.calibration == 1u && bench.calibration_seen == 1u &&
           !pwm_pm && steer_us == SKY_SERVO_CENTER_US, "CPU2 forwards one sensor calibration per press");
     ui_key(0, 30); ui_key(8, 40); ui_key(0, 30); ui_key(1, 100);
-    CHECK(bench.menu.page == UI_MENU && bench.menu.selected == 6 && !pwm_pm, "wrap to auto test");
-    for (unsigned i = 0; i < 3; ++i) { ui_key(0, 30); ui_key(1, 30); }
+    CHECK(bench.menu.page == UI_MENU && bench.menu.selected == 7 && !pwm_pm, "wrap to map");
+    for (unsigned i = 0; i < 4; ++i) { ui_key(0, 30); ui_key(1, 30); }
     ui_key(0, 30); ui_key(4, 100);
     CHECK(bench.menu.page == UI_DRIVE && steer_us == SKY_SERVO_CENTER_US, "enter does not steer");
     sky_panel_stamp_t old = { .generation = bench.menu.generation - 1u, .time_us = now_us, .page = UI_DRIVE };
@@ -799,12 +799,12 @@ static void test_front_serial(void)
     s.prev_frame = 7; s.current_frame = 7; s.frame_history = 2;
     s.duplicate_count = 2; s.ready_count = 41; s.frame_interval_us = 80000;
     s.clear_state = DL1B_CLEAR_ASSERTED; s.recovery = DL1B_REC_LIGHT;
-    s.reset_count = 3; s.xs_held = 0; s.xs_released = 1;
+    s.raw_mm = 65535; s.status_byte = 137; s.reset_count = 3; s.xs_held = 0; s.xs_released = 1;
     sky_front_post(&s);
     sample_ms(300u, 0u);
     CHECK(strstr(uart_text, "tof_seq=7,7 tof_dup=2 tof_ready=41 tof_clr=1 tof_dt_us=80000 tof_rec=LIGHT"),
           "frame diagnostics and recovery stage on UART");
-    CHECK(strstr(uart_text, "tof_rst=3 tof_xs=0,1"), "hardware reset diagnostics on UART");
+    CHECK(strstr(uart_text, "tof_raw_mm=65535 tof_status=137 tof_rst=3 tof_xs=0,1"), "hardware reset diagnostics on UART");
 #else
     CHECK(strstr(uart_text, "tof=OFF front_mm=NA"), "disabled ranging");
 #endif
@@ -847,19 +847,21 @@ static void test_serial(void)
    TC264's real conversion into the TC377 TIM decoder in both directions. */
 static void test_bds3650_feedback(void)
 {
-    const uint32_t rpm[] = { 60u, 100u, 200u, 400u, 600u, 1100u, 1200u, 1500u, 1800u, 2400u };
-    CHECK(POLEPAIRS == 2u && bldc_shaft_rpm(500000u) == 1000u,
-          "5 ms Hall interval on a four-pole motor is 1000 shaft rpm");
+    const uint32_t rpm[] = { 120u, 200u, 400u, 600u, 1100u, 1200u, 1500u, 1800u, 2400u };
+    CHECK(POLEPAIRS == 1u && bldc_shaft_rpm(500000u) == 2000u,
+          "5 ms Hall interval on a two-pole motor is 2000 shaft rpm");
+    CHECK(!bldc_shaft_rpm(10000000u) && bldc_shaft_rpm(8928571u)==112u,
+          "90 ms cutoff rejects 100 rpm but accepts 112 rpm");
     CHECK(bldc_shaft_rpm(0u) == 0u && bldc_shaft_rpm(9000000u) == 0u &&
           bldc_shaft_rpm(UINT32_MAX) == 0u, "zero and timed-out intervals do not report speed");
     CHECK(bldc_speed_signal(-1200) == -1140 && bldc_speed_signal(1200) == 1140,
           "1200 rpm gives 1140 Hz, direction on separate wire");
-    CHECK(bldc_shaft_rpm(1100000u) == 454u && bldc_shaft_rpm(1250000u) == 400u,
+    CHECK(bldc_shaft_rpm(1100000u) == 909u && bldc_shaft_rpm(1250000u) == 800u,
           "real transitions remain measurable across the old 11 ms cutoff");
-    CHECK(bldc_speed_signal(bldc_shaft_rpm(8999999u)) == 52,
+    CHECK(bldc_speed_signal(bldc_shaft_rpm(8999999u)) == 105,
           "slowest accepted Hall interval fits receiver frequency and freshness limits");
-    CHECK(bldc_shaft_rpm(400000u) == 1250u && bldc_shaft_rpm(800000u) == 625u,
-          "missed sector or one pair instead of two halves reported RPM");
+    CHECK(bldc_shaft_rpm(400000u) == 2500u && bldc_shaft_rpm(800000u) == 1250u,
+          "missing one Hall transition halves reported RPM");
     for (unsigned pairs = 1; pairs <= 2; ++pairs)
     {
         boot(0, 1);
@@ -882,7 +884,7 @@ static void test_bds3650_feedback(void)
         boot(0, 1);
         for (unsigned i = 0; i < sizeof(rpm) / sizeof(rpm[0]); ++i)
         {
-            uint32_t hall = (uint32_t)(6000000000ULL / (12u * rpm[i]));
+            uint32_t hall = (uint32_t)(6000000000ULL / (6u * rpm[i]));
             int32_t shaft = (int32_t)bldc_shaft_rpm(hall);
             int32_t signed_hz = bldc_speed_signal(direction ? shaft : -shaft);
             uint32_t hz = (uint32_t)(signed_hz < 0 ? -signed_hz : signed_hz);
@@ -893,7 +895,7 @@ static void test_bds3650_feedback(void)
             capture(period, period / 2u, direction, 0);
             CHECK(bench.feedback.valid && bench.feedback.rpm == rpm[i] &&
                   bench.feedback.direction == (direction ? SKY_DIR_FORWARD : SKY_DIR_REVERSE) &&
-                  !pwm_pm, "paired four-pole tachometer conversion");
+                  !pwm_pm, "paired two-pole tachometer conversion");
         }
     }
 }
@@ -1133,7 +1135,7 @@ static void test_loaded_hall_start(void)
 {
     bldc_hall_t hall = {0};
     CHECK(!bldc_hall_edge(&hall, 500000u), "first Hall edge only starts timing");
-    CHECK(bldc_hall_edge(&hall, 250000u) == 2000u &&
+    CHECK(bldc_hall_edge(&hall, 250000u) == 4000u &&
           !bldc_hall_expired(&hall, 1099999u) && bldc_hall_expired(&hall, 1100000u),
           "high speed maintains the original 11 ms stop detection");
     CHECK(bldc_hall_expired(&hall, 9000000u) && !bldc_hall_edge(&hall, 1000u),
@@ -1891,7 +1893,7 @@ static void test_trial_menu(void)
 {
     boot(0, 1);
     sky_menu_enable(&bench);
-    tap(8); tap(1); tap(4);
+    tap(8); tap(1); tap(1); tap(4);
     CHECK(bench.menu.page == UI_AUTO_TEST && bench.trial.block == TRIAL_PASSIVE, "passive boot");
     display_ack(); tap(1);
     CHECK(!writes && !steer_writes && bench.app == SKY_APP_STANDBY, "passive page cannot actuate");
@@ -2004,6 +2006,19 @@ static void test_trials(void)
     trial_ticks(SKY_VIEW_EXIT, 4);
     CHECK(bench.app == SKY_APP_FINISHED && bench.ground_run.passed == 2 && !pwm_pm,
           "confirmed gaps and exit finish cones");
+
+    trial_start(TRIAL_CONES, 30);
+    trial_ticks(SKY_VIEW_APPROACH, 1);
+    trial_ticks(SKY_VIEW_CONES, 10);
+    camera.gap_passed = 1; camera.gap_side = -1; camera.gap_target = 2;
+    trial_ticks(SKY_VIEW_CONES, 2);
+    CHECK(bench.trial.active && pwm_pm && steer_us != SKY_SERVO_CENTER_US,
+          "consistent crossing keeps tracking the second gap");
+    camera.gap_side = 1;
+    trial_ticks(SKY_VIEW_CONES, 1);
+    CHECK(bench.trial.result == TRIAL_GAP && !bench.trial.active && !pwm_pm &&
+          steer_us == SKY_SERVO_CENTER_US && bench.ground_run.passed == 1u,
+          "contradictory crossing stops drive and centers steering");
 
     trial_start(TRIAL_BYPASS, 30);
     trial_ticks(SKY_VIEW_BYPASS, 3);

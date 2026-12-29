@@ -52,6 +52,16 @@ typedef struct {
     uint8_t configured, gps_seen, wheel_seen, tracking, blocked;
 } sky_ground_t;
 
+/* Shared bounded residual correction. Inputs must pass the residual gate. */
+static inline void sky_ground_nudge(float *east, float *north, float dx, float dy,
+                                    float residual, float max_step)
+{
+    float gain=0.25f;
+    if (residual*gain>max_step) { gain=max_step/residual; }
+    *east+=gain*dx;
+    *north+=gain*dy;
+}
+
 uint8_t sky_ground_init(sky_ground_t *g, int32_t lat_e7, int32_t lon_e7);
 /* 每个新 IMU 航向样本调用一次，推荐 5 ms。只发布有效位置或显式无效快照。 */
 sky_ground_status_t sky_ground_update(sky_ground_t *g, const sky_ground_input_t *in, uint32_t now_us);

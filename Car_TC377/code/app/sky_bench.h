@@ -9,6 +9,9 @@
 #include "code/control/sky_heading_ctrl.h"
 #include "code/estimator/sky_imu.h"
 #include "code/estimator/sky_attitude.h"
+#include "code/estimator/sky_odometry.h"
+#include "code/estimator/sky_motion.h"
+#include "code/estimator/sky_pose.h"
 #include "code/estimator/sky_gps.h"
 #include "code/estimator/sky_heading.h"
 #include "code/mission/sky_waypoint.h"
@@ -41,6 +44,11 @@ typedef struct {
     sky_steer_angle_t angle;
     sky_imu_t imu;
     sky_attitude_t attitude;
+    sky_odometry_t odometry;
+    sky_motion_t motion;
+    sky_contact_evidence_t contact_hint; /* no validated live producer yet */
+    sky_pose_estimator_t pose;
+    sky_pose_origin_t map_origin;
     sky_gps_t gps;
     sky_heading_t heading;
     sky_heading_ctrl_t heading_ctrl;

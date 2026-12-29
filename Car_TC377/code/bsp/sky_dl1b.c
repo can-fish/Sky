@@ -2,23 +2,58 @@
 
 enum { POWER_UP, RETRY, RESET_HELD, WAIT_BOOT, CALIBRATE, MEASURE, LIGHT_RESTART, FULL_INIT };
 enum { MODE = 0x87, CLEAR_IRQ = 0x86, MUX = 0x30, READY = 0x31, RESULT = 0x89 };
-enum { FW_STATUS = 0xe5, TIMED_MODE = 0x40 };
+enum { FW_STATUS = 0xe5, DISTANCE = 0x96 };
 enum { XS_LOW_US = 10000, XS_STARTUP_US = 50000, BOOT_TIMEOUT_US = 100000 };
 
-/* VL53L1X ULD register settings, 0x002d..0x0087, long mode, 50 ms.
- * https://github.com/stm32duino/VL53L1X/blob/main/src/vl53l1x_class.cpp
- * AVDD I/O, active high ready, explicit start, interval set from oscillator. */
+/* SEEKFREE TC377 zf_device_config.a: dl1b_config_file, registers 0x0001..0x0087. */
+/*********************************************************************************************************************
+* TC377 Opensourec Library 即（TC377 开源库）是一个基于官方 SDK 接口的第三方开源库
+* Copyright (c) 2022 SEEKFREE 逐飞科技
+*
+* 本文件是 TC377 开源库的一部分
+*
+* TC377 开源库 是免费软件
+* 您可以根据自由软件基金会发布的 GPL（GNU General Public License，即 GNU通用公共许可证）的条款
+* 即 GPL 的第3版（即 GPL3.0）或（您选择的）任何后来的版本，重新发布和/或修改它
+*
+* 本开源库的发布是希望它能发挥作用，但并未对其作任何的保证
+* 甚至没有隐含的适销性或适合特定用途的保证
+* 更多细节请参见 GPL
+*
+* 您应该在收到本开源库的同时收到一份 GPL 的副本
+* 如果没有，请参阅<https://www.gnu.org/licenses/>
+*
+* 额外注明：
+* 本开源库使用 GPL3.0 开源许可证协议 以上许可申明为译文版本
+* 许可申明英文版在 libraries/doc 文件夹下的 GPL3_permission_statement.txt 文件中
+* 许可证副本在 libraries 文件夹下 即该文件夹下的 LICENSE 文件
+* 欢迎各位使用并传播本程序 但修改内容时必须保留逐飞科技的版权声明（即本声明）
+*
+* 文件名称          zf_device_config
+* 公司名称          成都逐飞科技有限公司
+* 版本信息          查看 libraries/doc 文件夹内 version 文件 版本说明
+* 开发环境          ADS v1.10.2
+* 适用平台          TC377TP
+* 店铺链接          https://seekfree.taobao.com/
+*
+* 修改记录
+* 日期              作者                备注
+* 2022-09-15       pudding            first version
+* 2024-02-02       pudding            新增凌瞳静态库函数
+********************************************************************************************************************/
 static const uint8_t config[] = {
-    0x00, 0x01, 0x01, 0x01, 0x02, 0x00, 0x02, 0x08, 0x00, 0x08,
-    0x10, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x0F,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x0b, 0x00, 0x00, 0x02,
-    0x0a, 0x21, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0xc8,
-    0x00, 0x00, 0x38, 0xff, 0x01, 0x00, 0x08, 0x00, 0x00, 0x00,
-    0xad, 0x0f, 0x00, 0xc6, 0x0d, 0x01, 0x68, 0x00, 0x80, 0x08,
-    0xb8, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x89, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x0d, 0x0e, 0x0e, 0x00,
-    0x00, 0x02, 0xc7, 0xff, 0x9B, 0x00, 0x00, 0x00, 0x01, 0x00,
-    0x00,
+    0x29, 0x02, 0x10, 0x00, 0x25, 0xbc, 0x51, 0x81, 0x80, 0x07, 0x93, 0x00,
+    0xff, 0xff, 0x75, 0xff, 0xfe, 0x0d, 0x00, 0x17, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x17, 0x0a,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11,
+    0x02, 0x00, 0x02, 0x08, 0x00, 0x08, 0x10, 0x01, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0xff, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x0b, 0x00,
+    0x00, 0x02, 0xff, 0x21, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x8c,
+    0x00, 0x00, 0x38, 0xff, 0x01, 0x00, 0x27, 0x00, 0x34, 0x00, 0x65, 0x07,
+    0x00, 0x87, 0x05, 0x01, 0x68, 0x00, 0xc0, 0x08, 0x38, 0x00, 0x00, 0x00,
+    0x00, 0x99, 0xc8, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x07,
+    0x05, 0x06, 0x06, 0x03, 0x00, 0x02, 0xc7, 0xff, 0xdb, 0x02, 0x00, 0x00,
+    0x01, 0x01, 0x21,
 };
 
 static uint8_t put(uint16_t reg, uint8_t value)
@@ -36,8 +71,7 @@ static uint8_t ready_active(const sky_dl1b_t *d, uint8_t gpio)
     return (gpio & 1u) == d->sample.ready_level;
 }
 
-/* ULD: read results before clearing SYSTEM__INTERRUPT_CLEAR. Once cleared,
- * do not service the same READY assertion again until the line releases. */
+/* Read READY after acknowledging a frame so a held IRQ is not counted twice. */
 static uint8_t clear_irq(sky_dl1b_t *d)
 {
     uint8_t gpio;
@@ -53,20 +87,13 @@ static sky_dl1b_status_t start_sensor(sky_dl1b_t *d)
     uint8_t b[4];
     if (!sky_dl1b_read(0x010f, b, 2)) { return DL1B_BUS; }
     if (word(b) != 0xeaccu) { return DL1B_ID; }
-    if (!put(MODE, 0) || !sky_dl1b_write(0x2d, config, sizeof(config)) ||
-        !sky_dl1b_read(MUX, b, 1)) { return DL1B_BUS; }
-    /* GPIO_HV_MUX__CTRL bit 4 inverts the active level (ST ULD). */
-    d->sample.ready_level = !(b[0] & 0x10u);
-    if (!sky_dl1b_read(0xde, b, 2)) { return DL1B_BUS; }
-    uint32_t pll = word(b) & 0x3ffu;
-    if (!pll) { return DL1B_BOOT; }
-    uint32_t period = pll * SKY_DL1B_PERIOD_MS * 1075u / 1000u;
-    for (unsigned i = 0; i < 4; ++i) { b[i] = (uint8_t)(period >> (24u - 8u*i)); }
-    if (!sky_dl1b_write(0x6c, b, 4) || !clear_irq(d) || !put(MODE, TIMED_MODE))
+    if (!sky_dl1b_write(1, config, sizeof(config)) || !sky_dl1b_read(MUX, b, 1))
     {
         return DL1B_BUS;
     }
-    d->sample.run_mode = TIMED_MODE;
+    d->sample.ready_level = !(b[0] & 0x10u);
+    d->await_release = 0;
+    d->sample.run_mode = config[MODE - 1];
     return DL1B_WAIT;
 }
 
@@ -153,8 +180,8 @@ static uint8_t publish_frame(sky_dl1b_t *d)
     d->since = captured;
     d->polls = 0;
     d->stage = DL1B_NEXT;
-    s->raw_status = d->pending_status;
-    uint8_t valid = s->raw_status == 9u && d->stream && mm >= 40u && mm <= 4000u;
+
+    uint8_t valid = s->status_byte == 0x89u && d->stream && mm >= 40u && mm <= 4000u;
     s->status = valid ? DL1B_OK : DL1B_RANGE;
     s->recovery = DL1B_REC_NONE;
     s->front = (sky_front_range_t){
@@ -167,7 +194,7 @@ static uint8_t publish_frame(sky_dl1b_t *d)
 uint8_t sky_dl1b_poll(sky_dl1b_t *d, uint32_t now)
 {
     sky_dl1b_sample_t *s = &d->sample;
-    uint8_t b[15];
+    uint8_t b[3];
     if (now - d->last_poll < SKY_DL1B_POLL_US) { return 0; }
     d->last_poll = now;
 
@@ -184,7 +211,7 @@ uint8_t sky_dl1b_poll(sky_dl1b_t *d, uint32_t now)
         d->since = now;
         invalidate(s);
         s->status = DL1B_WAIT;
-        s->run_mode = s->frame_history = s->raw_status = 0;
+        s->run_mode = s->frame_history = s->raw_status = s->status_byte = 0;
         s->clear_state = DL1B_CLEAR_UNKNOWN;
         s->frame_interval_us = 0;
         return 1;
@@ -220,11 +247,11 @@ uint8_t sky_dl1b_poll(sky_dl1b_t *d, uint32_t now)
     if (d->phase == LIGHT_RESTART)
     {
         /* Keep the previous stream for duplicate checking across a soft restart. */
-        if (!put(MODE, 0) || !clear_irq(d) || !put(MODE, TIMED_MODE))
+        if (!put(MODE, 0) || !clear_irq(d) || !put(MODE, config[MODE - 1]))
         {
             return full_init(d, DL1B_BUS);
         }
-        s->run_mode = TIMED_MODE;
+        s->run_mode = config[MODE - 1];
         d->phase = MEASURE;
         measurement_window(d, now, d->await_release ? DL1B_IRQ : DL1B_FIRST);
         return 1;
@@ -253,15 +280,25 @@ uint8_t sky_dl1b_poll(sky_dl1b_t *d, uint32_t now)
     }
     if (d->phase == CALIBRATE)
     {
-        /* Discard initial VHV calibration measurement (ST ULD init sequence). */
-        if (!clear_irq(d) || !put(MODE, 0) || !put(8, 9) || !put(11, 0) ||
-            !put(MODE, TIMED_MODE)) { return bus_error(d, now); }
+        /* Acknowledge the first IRQ without overwriting the vendor configuration. */
+        if (!clear_irq(d)) { return bus_error(d, now); }
         d->phase = MEASURE;
         measurement_window(d, now, d->await_release ? DL1B_IRQ : DL1B_FIRST);
         return 1;
     }
 
-    if (!sky_dl1b_read(RESULT, b, sizeof(b))) { return bus_error(d, now); }
+    /* SEEKFREE order: acknowledge, read status, then read the two distance
+     * bytes directly. Keep the unfiltered sample even on a bad or repeated frame. */
+    s->clear_state = DL1B_CLEAR_UNKNOWN;
+    uint8_t status, gpio;
+    if (!put(CLEAR_IRQ, 1) || !sky_dl1b_read(RESULT, &status, 1) ||
+        !sky_dl1b_read(DISTANCE, b, 2) || !sky_dl1b_read(RESULT + 2, b + 2, 1) ||
+        !sky_dl1b_read(READY, &gpio, 1)) { return bus_error(d, now); }
+    d->await_release = ready_active(d, gpio);
+    s->clear_state = d->await_release ? DL1B_CLEAR_ASSERTED : DL1B_CLEAR_RELEASED;
+    s->status_byte = status;
+    s->raw_status = status & 31u;
+    s->raw_mm = word(b);
     /* VL53L1X wraps 255 -> 128 (UM2356); equality alone means duplicate. */
     uint8_t duplicate = d->seen && d->stream == b[2];
     s->prev_frame = s->current_frame;
@@ -273,12 +310,10 @@ uint8_t sky_dl1b_poll(sky_dl1b_t *d, uint32_t now)
     {
         if (s->duplicate_count != UINT32_MAX) { ++s->duplicate_count; }
         d->stage = DL1B_DUP;
+        return 1;
     }
-    if (!clear_irq(d)) { return bus_error(d, now); }
-    if (duplicate) { return 1; }
     d->pending_us = now;
-    d->pending_mm = word(b + 13);
-    d->pending_status = b[0] & 31u;
+    d->pending_mm = s->raw_mm;
     if (d->await_release)
     {
         d->pending = 1;

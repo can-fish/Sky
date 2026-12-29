@@ -3,11 +3,11 @@
 
 #include <stdint.h>
 
-/* BDS3650, four magnetic poles. Each electrical revolution has six sectors.
+/* BDS3650, two magnetic poles. Each electrical revolution has six sectors.
  * system_getval() returns the interval in 10 ns units, not raw CPU ticks. */
-#define POLEPAIRS                 2u
+#define POLEPAIRS                 1u
 #define BLDC_HALL_MIN_WAIT_TICKS  1100000u /* 11 ms at normal running speed */
-#define BLDC_HALL_MAX_WAIT_TICKS  9000000u /* 90 ms, still >= 52 Hz on SPDOUT */
+#define BLDC_HALL_MAX_WAIT_TICKS  9000000u /* 90 ms, minimum SPDOUT 105 Hz */
 
 typedef struct {
     uint32_t interval;

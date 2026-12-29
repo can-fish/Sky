@@ -4,13 +4,18 @@
 #include "code/bsp/sky_mt9v03x.h"
 #include "code/bsp/sky_st7789.h"
 #include "code/app/sky_vision_link.inc"
+#include "code/app/sky_camera_diag.h"
 
 volatile sky_camera_diagnostics_t g_sky_camera;
+sky_camera_stats_t g_sky_camera_stats;
 uint8_t g_sky_camera_pixels[2][SV_BYTES+1];
 static uint8_t input[512], output[SV_BYTES+128], saved[4], valid;
 static unsigned in_len, pos, out_len;
 static uint32_t now;
+static uint8_t test_mode;
+static uint32_t loops;
 static sky_worker_t board;
+static uint8_t mock_parked=1u;
 static uint16_t lcd[240][320];
 
 void sky_bench_enable_timer(sky_bench_t *b) { (void)b; }
@@ -34,14 +39,16 @@ uint16_t sky_uart_try_write(const char *p,uint16_t n)
     memcpy(output+out_len,p,n); out_len+=n; return n;
 }
 
-uint8_t sky_lcd_line(uint16_t x,uint16_t y,const uint16_t *p,unsigned n)
+uint8_t sky_lcd_line(uint16_t x,uint16_t y,const uint16_t *p,unsigned n,uint8_t mode)
 {
+    (void)mode;
     memcpy(&lcd[y][x],p,n*2); return 1;
 }
 
 void init_board(void)
 {
     board=(sky_worker_t){0};
+    mock_parked=1u;
     board.menu.page=UI_CAMERA;
     board.view.app=SKY_APP_STANDBY;
     board.view.motor.state=SKY_BLDC_IDLE;
@@ -61,18 +68,48 @@ void simulate_fix(int valid)
         .t_sample_us=now-(valid ? 0u : 2000000u),
         .fix={.valid=1,.lat_e7=-301234567,.lon_e7=1201234567,.satellites=8} };
     board.view.attitude.valid=1;
+    board.view.gps=board.out.gps;
     board.view.attitude.yaw_cdeg=-123;
+}
+
+static void mock_menu(void)
+{
+    board.view.motion=(sky_motion_t){.state=mock_parked ? SKY_ODO_STATIONARY : SKY_ODO_CONTACT_UNKNOWN,.t_us=now,.ready=1};
+    sky_menu_service(&board,now,0);
+}
+
+void survey_park(int parked) { mock_parked=parked!=0; mock_menu(); }
+
+void survey_fix(int seq, int north)
+{
+    simulate_fix(1);
+    board.view.gps.seq=seq;
+    board.view.gps.fix.lat_e7+=north;
+    mock_menu();
+    now+=100000;
 }
 
 static void refresh(void)
 {
     now+=80000;
+    /* Model a completed frame only on refresh, not at command acceptance. */
+    static const uint32_t bases[]={0x60008000u,0xB0010000u,0xB0020000u};
+    g_sky_camera_stats.last_dma_base=bases[g_sky_camera_stats.requested_bank];
     g_sky_camera.t_capture_us=now;
     ++g_sky_camera.seq;
     board.view.keys=0;
-    sky_menu_service(&board,now,0);
-    for (int i=0;i<850;i++) { sky_display_poll(now); }
+    mock_menu();
+    for (int i=0;i<850;i++) { sky_display_poll_test(now,test_mode); }
 }
+
+uint8_t camera_test_advance(uint32_t us)
+{
+    now+=us;
+    test_mode=sky_camera_diag_poll(now,++loops);
+    return test_mode;
+}
+
+unsigned camera_requested_bank(void) { return g_sky_camera_stats.requested_bank; }
 
 void press(int key)
 {
@@ -80,7 +117,7 @@ void press(int key)
     {
         board.view.keys=i<25 ? 0 : key;
         now+=1000;
-        sky_menu_service(&board,now,0);
+        mock_menu();
     }
     refresh();
 }
@@ -94,6 +131,7 @@ int exchange(const uint8_t *src,unsigned length,uint8_t *dst)
     {
         board.view.report_us=now;
         sky_vision_poll(&board,now);
+        camera_test_advance(0);
         now+=100;
     }
     refresh();
