@@ -36,7 +36,7 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
     CHECK(!pwm_guard_service(&rx, now, 1, 0, 0) && rx.phase == PWM_READY, "arm at idle");
 
     uint32_t next = now + offset, period = 100000u, high = 0u;
-    const uint32_t stop = freeze ? 140u : 900u;
+    const uint32_t stop = freeze ? 140u : 2200u;
     for (uint32_t ms = 0; ms < stop + 40u; ++ms) {
         uint8_t run = ms < 60 || ms >= 90;
         uint32_t us = ms * 1000u;
@@ -46,7 +46,7 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             gate.cmd.t_publish_us = us;
             ++gate.cmd.seq;
             gate.cmd.drive_mode = run ? SKY_DRIVE_ENABLED : SKY_DRIVE_DISABLED;
-            gate.cmd.drive_value = !run ? 0 : ms < 60 ? 2 * (int)(ms / 10 + 1) : freeze ? 6 : 150;
+            gate.cmd.drive_value = !run ? 0 : ms < 60 ? 2 * (int)(ms / 10 + 1) : freeze ? 6 : 400;
         }
         if (ms == stop && !freeze) { gate.fault = SKY_FAULT_FB_LOST; }
         if (!freeze || ms < 140) { sky_bldc_step(&tx, us, &gate); }
@@ -61,9 +61,9 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             next += period;
         }
         uint16_t out = pwm_guard_service(&rx, now, 1, 0, 0);
-        CHECK(out <= 750u, "TC264 bench ceiling");
-        if (!freeze && ms >= 850u && ms < stop) {
-            CHECK(wire_pm == 150u && out >= 748u && !rx.fault, "15 percent reaches TC264");
+        CHECK(out <= 2000u, "TC264 bench ceiling");
+        if (!freeze && ms >= 2100u && ms < stop) {
+            CHECK(wire_pm == 400u && out >= 1998u && !rx.fault, "40 percent reaches TC264");
         }
         if ((ms >= 20 && ms < 60) || (ms >= 110 && ms < 140)) {
             CHECK(rx.phase == PWM_ACTIVE && out > 10u, "new ramp authorizes drive");
@@ -89,6 +89,7 @@ int pwm_pair_test(void)
     printf("== TC377 ramp/stop/freeze and TC264 PWM reception ==\n");
     for (uint32_t offset = 0; offset < 100000u; offset += 11000u) {
         run_pair(6250u, offset, 0);
+        run_pair(12500u, offset, 0);
         run_pair(12500u, offset, 1);
     }
     return sky_test_result();

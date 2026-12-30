@@ -30,7 +30,7 @@ typedef struct {
     sky_ground_run_config_t limits;
     uint32_t start_us, area_us, gap_us, turn_us;
     sky_trial_status_t block, result;
-    uint8_t active, have, vision_ok, area, gap, turn;
+    uint8_t active, have, vision_ok, vision_issue, area, gap, turn;
 } sky_trial_t;
 
 /* CPU0 独占。S2 控制台架和选装的无翼实车联调模式。 */

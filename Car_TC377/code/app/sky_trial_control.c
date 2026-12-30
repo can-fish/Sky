@@ -48,6 +48,8 @@ void sky_trial_observe(sky_bench_t *b, uint32_t now)
     {
         uint32_t seq = t->obs.seq, stamp = t->obs.t_capture_us;
         t->have = sky_ground_obs_read(channel, &t->obs) != 0;
+        /* A rejected observation is distinct from never receiving one. */
+        t->vision_issue = TRIAL_OBS_INVALID;
         if (t->active && (t->obs.seq == seq || t->obs.seq - seq >= 0x80000000u ||
             t->obs.t_capture_us == stamp || sky_age_us(t->obs.t_capture_us, stamp) >= 0x80000000u))
         {
@@ -58,8 +60,10 @@ void sky_trial_observe(sky_bench_t *b, uint32_t now)
     if (t->have && !sky_fresh_ms(now, t->obs.t_capture_us, SKY_AGE_VISION_MS))
     {
         t->have = 0u;
+        t->vision_issue = TRIAL_OBS_EXPIRED;
     }
     t->vision_ok = t->have && sky_ground_fresh(&t->obs, now);
+    if (t->vision_ok) { t->vision_issue = TRIAL_OBS_NONE; }
     if (!t->active) { t->block = check_start(b, now); }
 }
 

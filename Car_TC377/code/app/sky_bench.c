@@ -239,7 +239,7 @@ void sky_bench_enable_timer(sky_bench_t *b)
 {
     b->timed_enabled = 1u;
     b->menu.timed = (sky_timed_config_t)SKY_TIMED_DEFAULT;
-    sky_speed_set_target_rpm(&b->speed, b->menu.timed.rpm);
+    b->speed.target_rpm = b->menu.timed.rpm;
 }
 
 void sky_bench_enable_ground_run(sky_bench_t *bench, const sky_ground_run_config_t *cfg)
@@ -307,25 +307,23 @@ static void sample_steering(sky_steer_keys_t *keys, uint8_t pressed)
 static void timed_control(sky_bench_t *b, sky_app_events_t *events, uint32_t now)
 {
     const sky_timed_config_t *cfg = &b->menu.timed;
-    uint8_t valid = sky_timed_valid(cfg) && cfg->rpm <= SKY_SPEED_MAX_RPM &&
-                    cfg->max_pct * 10u <= SKY_BENCH_MAX_PM;
-    uint8_t fast = b->feedback.valid && b->feedback.rpm > sky_timed_trip(cfg->rpm);
+    uint8_t valid = sky_timed_valid(cfg);
     if (b->app == SKY_APP_RUN)
     {
         if (!valid || b->speed.target_rpm != cfg->rpm) { b->timer = TIMER_FAULT; }
-        else if (fast) { b->timer = TIMER_FAST; }
         else if (events->stop && b->timer != TIMER_LINK) { b->timer = TIMER_KEY; }
         else if (sky_age_us(now, b->timed_start_us) >= (uint32_t)cfg->ms * 1000u) { b->timer = TIMER_DONE; }
         if (b->timer != TIMER_RUN) { events->stop = 1u; }
         return;
     }
-    sky_speed_set_target_rpm(&b->speed, valid ? cfg->rpm : 0u);
+    /* Timed runs use their validated range independently of the navigation limit. */
+    b->speed.target_rpm = valid ? cfg->rpm : 0u;
     if (events->start)
     {
-        if (!valid || fast || b->pwm_rearm)
+        if (!valid || b->pwm_rearm)
         {
             events->start = 0u;
-            b->timer = fast ? TIMER_FAST : TIMER_FAULT;
+            b->timer = TIMER_FAULT;
             return;
         }
         b->speed.timed_start_pm = (uint16_t)(cfg->start_pct * 10u);
@@ -461,16 +459,11 @@ void sky_bench_poll(sky_bench_t *bench, uint32_t now_us)
             bench->fault_rpm = prior_rpm;
             bench->fault_pm = bench->motor.duty_pm;
         }
-        /* Latch even a short excursion between the 10 ms control updates. */
+        /* Only autonomous trials have a separate speed trip. */
         if (bench->trial.active && bench->feedback.valid && bench->feedback.rpm > bench->menu.trial.max_rpm)
         {
             bench->trial.result = TRIAL_FAST;
             sky_gate_ground_fault(&bench->gate, now_us);
-        }
-        else if (!bench->trial.active && bench->timed_enabled && bench->feedback.valid &&
-                 bench->feedback.rpm > sky_timed_trip(bench->menu.timed.rpm))
-        {
-            bench->timer = TIMER_FAST;
         }
     }
     if (!sky_fresh_ms(now_us, bench->gate.cmd.t_publish_us, SKY_AGE_CONTROL_MS))

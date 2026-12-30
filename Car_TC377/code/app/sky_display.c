@@ -2,6 +2,7 @@
 #include "code/bsp/sky_mt9v03x.h"
 #include "code/bsp/sky_dl1b.h"
 #include "code/common/sky_shared.h"
+#include "code/common/sky_chassis.h"
 #include "code/common/sky_stamp.h"
 #include "code/app/sky_app.h"
 #include "code/safety/sky_gate.h"
@@ -95,6 +96,38 @@ static void value(unsigned r, unsigned col, int32_t n, uint8_t valid)
     label(r, col, digits + i);
 }
 
+static void timed_setting(unsigned row, const char *name, uint16_t n, const char *unit)
+{
+    unsigned col = 16u;
+    for (unsigned digits = n; digits >= 10u; digits /= 10u) { --col; }
+    label(row, 3, name);
+    value(row, col, n, 1);
+    label(row, 18, unit);
+}
+
+/* Nominal road speed from shaft RPM, independent of GPS and odometry validity.
+ * Align the decimal point and unit across the target and feedback rows. */
+static void road_speed(unsigned r, uint32_t rpm, uint8_t valid)
+{
+    const float ratio = SKY_MOTOR_TURNS_PER_WHEEL;
+    label(r, 28, "km/h");
+    if (valid && ratio > 0.0f)
+    {
+        /* mm/min to hundredths of km/h: 60 * 100 / 1000000. */
+        float scaled = (float)rpm * (SKY_ROLL_MM / ratio) * 0.006f + 0.5f;
+        if (scaled >= 0.0f && scaled < 100000.0f)
+        {
+            unsigned n = (unsigned)scaled;
+            value(r, n >= 10000u ? 21u : n >= 1000u ? 22u : 23u, n / 100u, 1);
+            label(r, 24, ".");
+            value(r, 25, n / 10u % 10u, 1);
+            value(r, 26, n % 10u, 1);
+            return;
+        }
+    }
+    label(r, 25, "--");
+}
+
 static void tof(unsigned r, uint32_t now)
 {
     label(r, 0, "DL1B");
@@ -138,12 +171,13 @@ static void tof_diag(unsigned r)
 }
 #endif
 
-static void trial_page(void)
+static void trial_page(const char *cam_name)
 {
+    static const char *const issues[] = {"无数据","无效","过期"};
     static const char *const modes[] = {"只看视觉","仅转向","限时循迹","单个项目",
         "锥桶穿绕","地面绕行","大桶掉头","无翼全程"};
     static const char *const reason[] = {"就绪","仅观察","检查限值","待标定",
-        "检查姿态","无视觉数据","等待通路","等待停车","按键停车","通信中断","时间到",
+        "检查姿态","无有效识别","等待通路","等待停车","按键停车","通信中断","时间到",
         "转速超限","项目超时","穿桶超时","掉头超时","场景不符","间隙异常",
         "减速过晚","完成","故障"};
     static const char *const phases[] = {"等待","巡航","接近入口","越野通过","锥桶穿绕",
@@ -172,8 +206,9 @@ static void trial_page(void)
     label(3, 0, "实测转速"); value(3, 10, panel.rpm, panel.fb == SKY_FB_OK);
     label(3, 16, "剩余"); value(3, 22, panel.left_s, running); label(3, 26, "秒");
     label(4, 0, "转向脉宽"); value(4, 10, panel.pulse, panel.servo); label(4, 16, "微秒");
-    label(5, 0, "视觉"); label(5, 8, panel.vision_ok ? "正常" : "丢失");
-    label(5, 14, "IMU"); label(5, 19, panel.attitude ? "正常" : "等待");
+    label(4, 22, "IMU"); label(4, 26, panel.attitude ? "正常" : "等待");
+    label(5, 0, "相机"); label(5, 5, cam_name);
+    label(5, 14, "地面识别"); label(5, 24, panel.vision_ok ? "正常" : NAME(issues, panel.vision_issue));
     label(6, 0, "阶段"); label(6, 10, NAME(phases, panel.phase));
     label(7, 0, panel.leg ? "返程" : "去程");
     label(7, 8, "完成"); value(7, 13, panel.completed, 1);
@@ -304,7 +339,7 @@ static void compose(uint32_t now)
     static const char *const camera[] = {"关闭","总线忙","无应答","已识别","型号错误","配置错","无图像","坏帧","实时"};
     static const char *const titles[] = {"主菜单","相机预览","传感器状态","定时设置","定时试车",
                                         "视觉","自主设置","自主试车","GPS 地图"};
-    static const char *const timer[] = {"就绪","剩余","时间到","按键停车","通信中断","超速停车","请检查"};
+    static const char *const timer[] = {"就绪","剩余","时间到","按键停车","通信中断","请检查"};
     for (unsigned r = 0; r < ROWS; ++r)
     {
         memset(rows[r].text, 0, sizeof(rows[r].text));
@@ -411,21 +446,25 @@ static void compose(uint32_t now)
         else { label(11, 1, panel.timed_save == TIMED_SAVED ? "动力已锁定  定时已保存" : "动力已锁定"); }
     }
     else if (panel.page == UI_MAP) { mapping = 1; map_page(); }
-    else if (panel.page == UI_AUTO_SETUP || panel.page == UI_AUTO_TEST) { trial_page(); }
+    else if (panel.page == UI_AUTO_SETUP || panel.page == UI_AUTO_TEST) { trial_page(cam_name); }
     else if (panel.page == UI_SETUP)
     {
         label(1, 1, panel.ground ? "自主模式已锁定" : "电机定时试车");
-        label(2, 3, "目标转速"); value(2, 16, panel.timed.rpm, 1); label(2, 22, "RPM");
-        label(3, 3, "试车时长"); value(3, 16, panel.timed.ms, 1); label(3, 22, "毫秒");
-        label(4, 3, "起步占空比"); value(4, 16, panel.timed.start_pct, 1); label(4, 22, "%");
-        label(5, 3, "最大占空比"); value(5, 16, panel.timed.max_pct, 1); label(5, 22, "%");
-        label(6, 3, "起步超时"); value(6, 16, panel.timed.timeout_ms, 1); label(6, 22, "毫秒");
-        label(7, 3, "超速停车"); value(7, 16, sky_timed_trip(panel.timed.rpm), 1); label(7, 22, "RPM");
+        timed_setting(2, "目标转速", panel.timed.rpm, "RPM");
+        road_speed(2, panel.timed.rpm, 1);
+        timed_setting(3, "试车时长", panel.timed.ms, "毫秒");
+        timed_setting(4, "起步占空比", panel.timed.start_pct, "%");
+        timed_setting(5, "最大占空比", panel.timed.max_pct, "%");
+        timed_setting(6, "起步超时", panel.timed.timeout_ms, "毫秒");
         if (!panel.ground && panel.app == SKY_APP_STANDBY)
         {
-            unsigned r = 2u + panel.field % 5u;
+            unsigned field = panel.field % 5u;
+            unsigned r = 2u + field;
+            sky_timed_range_t range = sky_timed_range(&panel.timed, field);
             label(r, 1, ">"); rows[r].fg = DARK; rows[r].bg = TEAL;
-            label(8, 1, "S2 增加      S3 减少");
+            label(7, 3, "下限"); value(7, 8, range.low, 1);
+            label(7, 16, "上限"); value(7, 21, range.high, 1);
+            label(8, 1, "S2 增加   S3 减少   长按加速");
             label(9, 1, "S4 切换      S5 保存返回");
         }
         else { label(9, 1, "已锁定       S5 返回"); }
@@ -459,7 +498,11 @@ static void compose(uint32_t now)
     else
     {
         label(1, 0, "相机"); label(1, 5, cam_name);
-        label(1, 16, "188 X 80");
+        if (panel.page == UI_DRIVE)
+        {
+            label(1, 16, "转向"); value(1, 21, panel.pulse, panel.servo); label(1, 26, "微秒");
+        }
+        else { label(1, 16, "188 X 80"); }
         if (!live) { label(4, 10, "暂无实时图像"); rows[4].fg = AMBER; }
         tof(7, now);
         if (panel.page == UI_VISION && !panel.vision_ok)
@@ -515,10 +558,11 @@ static void compose(uint32_t now)
                 value(2, 12, panel.timer == TIMER_RUN ? panel.remaining_ms : panel.timed.ms, 1);
                 label(2, 18, "毫秒");
             }
-            label(8, 0, "目标"); value(8, 7, panel.target, 1);
-            label(8, 13, "实测"); value(8, 18, panel.rpm, panel.fb == SKY_FB_OK); label(8, 26, "RPM");
-            label(9, 0, "转向"); value(9, 7, panel.pulse, panel.servo); label(9, 13, "微秒");
-            if (!panel.ground && panel.app == SKY_APP_STANDBY) { label(9, 19, "S3左 S4右"); }
+            label(8, 0, "目标转速"); value(8, 10, panel.target, 1); label(8, 17, "RPM");
+            road_speed(8, panel.target, 1);
+            label(9, 0, "实测转速"); value(9, 10, panel.rpm, panel.fb == SKY_FB_OK); label(9, 17, "RPM");
+            road_speed(9, panel.rpm, panel.fb == SKY_FB_OK);
+            if (!panel.ground && panel.app == SKY_APP_STANDBY) { label(2, 23, "S3左 S4右"); }
             if (panel.fb!=SKY_FB_OK)
             {
                 memset(rows[7].text,0,sizeof(rows[7].text));
@@ -532,6 +576,7 @@ static void compose(uint32_t now)
                 memset(rows[8].text,0,sizeof(rows[8].text));
                 memset(rows[9].text,0,sizeof(rows[9].text));
                 label(8,0,"停车前"); value(8,7,panel.fault_rpm,1); label(8,14,"RPM");
+                road_speed(8, panel.fault_rpm, 1);
                 label(9,0,"PWM"); value(9,4,panel.fault_pm,1); label(9,8,"/1000");
                 if (panel.fault_loss == SKY_LOSS_STATUS && panel.fault_driver_diag)
                 {

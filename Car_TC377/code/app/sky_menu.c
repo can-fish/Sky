@@ -27,7 +27,8 @@ static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_
         .block = b->trial.block, .result = b->trial.result,
         .phase = b->ground_run.phase, .leg = b->ground_run.leg,
         .passed = b->ground_run.passed, .completed = b->ground_run.completed,
-        .vision_ok = b->trial.vision_ok, .view = b->trial.obs.view,
+        .vision_ok = b->trial.vision_ok, .vision_issue = b->trial.vision_issue,
+        .view = b->trial.obs.view,
         .quality = b->trial.obs.quality, .path_x = b->trial.obs.path_x_mm,
         .path_y = b->trial.obs.path_y_mm,
         .driver_diag = b->feedback.driver_diag, .fault_driver_diag = b->fault_driver_diag,
@@ -76,7 +77,7 @@ static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_
 /* One event per press. Combinations require a complete release. */
 static uint8_t button(sky_menu_t *m, uint8_t keys)
 {
-    if (keys != m->candidate) { m->candidate = keys; m->count = 0; }
+    if (keys != m->candidate) { m->candidate = keys; m->count = 0; m->repeat_ms = 0; }
     if (keys & (keys - 1u)) { m->armed = 0; }
     if (m->count >= 20u || ++m->count < 20u) { return 0; }
     if (!keys) { m->armed = 1; return 0; }
@@ -119,7 +120,7 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     sky_survey_update_ex(&w->survey,&b->gps,now,idle,stationary);
     if (missed || b->app == SKY_APP_RUN)
     {
-        m->armed = m->count = 0;
+        m->armed = m->count = m->repeat_ms = 0;
     }
     uint8_t event = b->app == SKY_APP_RUN ? 0 : button(m, b->keys);
     if (old == UI_MENU)
@@ -189,19 +190,21 @@ void sky_menu_service(sky_worker_t *w, uint32_t now, uint8_t missed)
     {
         if (b->timed_enabled && b->app == SKY_APP_STANDBY && b->motor.state == SKY_BLDC_IDLE)
         {
+            /* Only a debounced edit starts repeat. Page and drive keys remain single-shot. */
+            if (event == SKY_KEY_DRIVE || event == SKY_KEY_LEFT) { m->repeat_ms = 450u; }
+            else if (m->repeat_ms && --m->repeat_ms == 0u)
+            {
+                event = m->candidate;
+                m->repeat_ms = 60u;
+            }
             sky_timed_config_t *c = &m->timed;
             uint16_t *v[] = { &c->rpm, &c->ms, &c->start_pct, &c->max_pct, &c->timeout_ms };
-            const uint16_t low[] = { SKY_TIMED_MIN_RPM, SKY_TIMED_MIN_MS, SKY_TIMED_MIN_PCT,
-                                     c->start_pct, SKY_TIMED_MIN_WAIT };
-            const uint16_t high[] = { SKY_TIMED_MAX_RPM, SKY_TIMED_MAX_MS,
-                                      c->max_pct < SKY_TIMED_START_PCT ? c->max_pct : SKY_TIMED_START_PCT,
-                                      SKY_TIMED_MAX_PCT, SKY_TIMED_MAX_WAIT };
-            const uint16_t step[] = { SKY_TIMED_STEP_RPM, SKY_TIMED_STEP_MS, 1u, 1u, SKY_TIMED_STEP_WAIT };
             unsigned f = m->field % 5u;
+            sky_timed_range_t range = sky_timed_range(c, f);
             uint16_t before = *v[f];
             if (event == SKY_KEY_RIGHT) { m->field = (uint8_t)((f + 1u) % 5u); }
-            if (event == SKY_KEY_DRIVE && *v[f] < high[f]) { *v[f] += step[f]; }
-            if (event == SKY_KEY_LEFT && *v[f] > low[f]) { *v[f] -= step[f]; }
+            if (event == SKY_KEY_DRIVE && *v[f] < range.high) { *v[f] += range.step; }
+            if (event == SKY_KEY_LEFT && *v[f] > range.low) { *v[f] -= range.step; }
             if (before != *v[f]) { m->timed_save = TIMED_DIRTY; }
         }
     }

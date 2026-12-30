@@ -27,6 +27,9 @@ typedef enum {
     TRIAL_GAP, TRIAL_LATE, TRIAL_COMPLETE, TRIAL_FAULT
 } sky_trial_status_t;
 
+/* Display detail when vision_ok is false. Never authorizes a trial. */
+enum { TRIAL_OBS_NONE, TRIAL_OBS_INVALID, TRIAL_OBS_EXPIRED };
+
 static inline uint8_t sky_trial_equal(sky_trial_config_t a, sky_trial_config_t b)
 {
     return a.mode == b.mode && a.max_rpm == b.max_rpm && a.seconds == b.seconds;

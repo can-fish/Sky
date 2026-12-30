@@ -54,6 +54,13 @@ static void check_glyph(unsigned x0, unsigned y0, uint16_t code)
 
 #define check_hanzi check_glyph
 
+static void check_speed(unsigned row, const char *speed)
+{
+    unsigned start = 27u - (unsigned)strlen(speed);
+    for (unsigned i = 0; speed[i]; ++i) { check_glyph((start + i) * 10u, row * 20u, speed[i]); }
+    for (unsigned i = 0; i < 4; ++i) { check_glyph(280u + i * 10u, row * 20u, "km/h"[i]); }
+}
+
 int main(void)
 {
     puts("== ST7789 simulated panel / CPU1 ==");
@@ -105,15 +112,27 @@ int main(void)
     check_hanzi(80, 0, 0x4e3bu); /* 主 */
     CHECK(screen[20][0] != screen[60][0], "highlight active entry");
     p.page = UI_SETUP; p.time_us = 530000; p.app = SKY_APP_STANDBY;
-    p.timed = (sky_timed_config_t)SKY_TIMED_DEFAULT;
+    p.timed = (sky_timed_config_t){10000u, 60000u, 30u, 40u, 5000u};
     sky_panel_post(&p);
     refresh(p.time_us);
+    static const char *const limits[] = { "10000", "60000", "30", "40", "5000" };
     for (unsigned field = 0; field < 5; ++field)
     {
         p.field = field;
         p.time_us += 70000u;
         sky_panel_post(&p);
         refresh(p.time_us);
+        check_glyph(160, 40, '0');
+        check_glyph(180, 40, 'R');
+        check_speed(2, "33.31");
+        check_glyph(160, 60, '0');
+        check_hanzi(180, 60, 0x6bebu); /* 毫 */
+        check_hanzi(160, 140, 0x4e0au); /* 上 */
+        for (unsigned i = 0; limits[field][i]; ++i)
+        {
+            check_glyph(210 + i * 10, 140, limits[field][i]);
+        }
+        check_hanzi(210, 160, 0x957fu); /* 长 */
         for (unsigned row = 0; row < 5; ++row)
         {
             CHECK((screen[40 + 20 * row][0] != screen[140][0]) == (field == row),
@@ -123,6 +142,11 @@ int main(void)
         CHECK(sky_panel_get_confirmation(&setup_ack) &&
               sky_timed_equal(setup_ack.timed, p.timed), "display acknowledges all settings");
     }
+    p.timed.rpm = 5000u;
+    p.time_us += 70000u;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    check_speed(2, "16.66");
     p.page = UI_SENSORS; p.time_us = 560000;
 #if SKY_DL1B_ENABLED
     p.tof = (sky_dl1b_sample_t){ .status = DL1B_TIMEOUT, .timeout_stage = DL1B_DUP,
@@ -159,19 +183,40 @@ int main(void)
     CHECK(screen[120][0] != screen[80][0] && screen[60][66] != 65535, "highlight time, remove preview");
     check_hanzi(130, 40, 0x9525u); /* 锥 */
     check_hanzi(150, 40, 0x6876u); /* 桶 */
-    p.page = UI_AUTO_TEST; p.time_us = 800000; p.block = TRIAL_CAL;
+    p.page = UI_AUTO_TEST; p.time_us = g_sky_camera.t_capture_us = 800000;
+    p.block = TRIAL_CAL; p.attitude = 1;
     sky_panel_post(&p);
     refresh(p.time_us);
+    check_glyph(220, 80, 'I');
+    check_hanzi(260, 80, 0x6b63u); /* IMU 正常 */
+    check_hanzi(50, 100, 0x5b9eu); /* 相机 实时 */
+    check_hanzi(140, 100, 0x5730u); /* 地面识别 */
+    check_hanzi(240, 100, 0x65e0u); /* 无数据 */
+    check_hanzi(280, 100, 0x636eu);
     CHECK(sky_panel_get_confirmation(&ack) && ack.page == UI_AUTO_TEST &&
           sky_trial_equal(ack.trial, p.trial) && !ack.trial_ready, "locked screen echoes exact trial");
-    p.time_us = 880000; p.block = TRIAL_READY;
+    p.time_us = 880000; p.block = TRIAL_VISION; p.vision_issue = TRIAL_OBS_INVALID;
     sky_panel_post(&p);
     refresh(p.time_us);
+    check_hanzi(260, 100, 0x6548u); /* 无效 */
+    CHECK(sky_panel_get_confirmation(&ack) && !ack.trial_ready, "live image alone cannot authorize");
+    p.time_us = 960000; p.vision_issue = TRIAL_OBS_EXPIRED;
+    g_sky_camera.status = SKY_CAMERA_UNSUPPORTED;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    check_hanzi(110, 100, 0x8befu); /* 型号错误 */
+    check_hanzi(240, 100, 0x8fc7u); /* 过期 */
+    p.time_us = 1040000; p.block = TRIAL_READY; p.vision_ok = 1; p.vision_issue = TRIAL_OBS_NONE;
+    g_sky_camera.status = SKY_CAMERA_FRAME_READY;
+    g_sky_camera.t_capture_us = p.time_us;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    check_hanzi(240, 100, 0x6b63u); /* 正常 */
     CHECK(sky_panel_get_confirmation(&ack) && ack.trial_ready, "ready drawn");
-    refresh(1200000);
+    refresh(1360000);
     CHECK(sky_panel_get_confirmation(&ack) && !ack.generation, "CPU0 timeout");
-    p.page = UI_CAMERA;
-    p.time_us = g_sky_camera.t_capture_us = 1280000;
+    p.page = UI_CAMERA; p.vision_ok = 0;
+    p.time_us = g_sky_camera.t_capture_us = 1440000;
     p.tune.replay = 0;
     p.tof = absent;
     g_sky_camera_pixels[0][0] = 255;
@@ -180,30 +225,44 @@ int main(void)
     CHECK(screen[60][66] == 65535 && sky_panel_get_confirmation(&ack) &&
           ack.generation == p.generation && ack.page == UI_CAMERA, "camera recovers without DL1B");
     check_hanzi(80, 140, 0x603b);
-    refresh(1600000);
+    refresh(1760000);
     CHECK(sky_panel_get_confirmation(&ack) && !ack.generation, "stale camera page revokes acknowledgement");
-    p.page = UI_DRIVE; p.time_us = 1680000;
+    p.page = UI_DRIVE; p.time_us = 1840000;
+    p.app = SKY_APP_RUN; p.timer = TIMER_RUN; p.target = p.timed.rpm;
+    p.rpm = 3000u; p.fb = SKY_FB_OK; p.servo = 1; p.pulse = 1500u;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    check_speed(8, "16.66");
+    check_speed(9, "9.99");
+    check_glyph(210, 20, '1');
+    p.time_us += 70000u; p.fb = SKY_FB_STALE;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    check_speed(8, "16.66");
+    check_speed(9, "--");
+    p.time_us += 70000u;
     p.app = SKY_APP_FAULT; p.fault = SKY_FAULT_FB_LOST;
     p.fault_loss = SKY_LOSS_STATUS; p.fault_driver_diag = DD_ACTIVE;
     p.driver_diag = DD_TIMEOUT; p.fault_rpm = 513; p.fault_pm = 81;
     sky_panel_post(&p);
     refresh(p.time_us);
     check_hanzi(90, 140, 0x4fe1u); /* 信 */
+    check_speed(8, "1.71");
     check_hanzi(140, 180, 0x5f53u); /* 当 */
     check_hanzi(230, 180, 0x5df2u); /* 已 */
-    p.page=UI_MAP; p.time_us=1800000;
+    p.page=UI_MAP; p.time_us=2050000;
     p.map.live=1; p.map.count=1; p.map.car.east=5000;
     sky_panel_post(&p);
     refresh(p.time_us);
     CHECK(screen[100][150]==0xfd88 && screen[100][80]==0x2f38,"map car east of first point");
-    p.map.live=0; p.time_us=1900000;
+    p.map.live=0; p.time_us=2120000;
     sky_panel_post(&p);
     refresh(p.time_us);
     CHECK(screen[100][150]!=0xfd88,"lost position erases map marker");
-    refresh(2250000);
+    refresh(2460000);
     fail_bus = 1;
     p.app = SKY_APP_STANDBY; p.fault = SKY_FAULT_NONE;
-    p.page = UI_DRIVE; p.time_us = 2330000;
+    p.page = UI_DRIVE; p.time_us = 2560000;
     sky_panel_post(&p);
     sky_display_poll(p.time_us);
     CHECK(g_sky_lcd_errors && sky_panel_get_confirmation(&ack) &&

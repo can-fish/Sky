@@ -193,7 +193,7 @@ uint8_t sky_pwm_init(void)
 
 void sky_pwm_set_duty_pm(uint16_t duty_pm, uint8_t phase)
 {
-    CHECK(pwm_ok && duty_pm <= 150u, "PWM must be initialized and capped at 15%");
+    CHECK(pwm_ok && duty_pm <= 400u, "PWM must be initialized and capped at 40%");
     CHECK(phase <= 1u, "PWM heartbeat phase");
     if (pwm_pm != duty_pm) { ++writes; }
     pwm_pm = duty_pm;
@@ -395,7 +395,7 @@ static void test_app_and_gate(void)
     sky_gate_publish(&gate, 10u, SKY_APP_RUN, 1u, 80u, 0);
     CHECK(!gate.cmd.drive_mode && !gate.cmd.drive_value, "stop vetoes a run request");
     sky_gate_publish(&gate, 20u, SKY_APP_RUN, 0u, 900u, 0);
-    CHECK(gate.cmd.drive_mode && gate.limited && gate.cmd.drive_value == 150, "bench cap");
+    CHECK(gate.cmd.drive_mode && gate.limited && gate.cmd.drive_value == 400, "bench cap");
     sky_gate_check(&gate, 20020u, 1u, 1u, 1u, 0u);
     CHECK(!gate.fault, "fresh through 20 ms");
     sky_gate_check(&gate, 20021u, 1u, 1u, 1u, 0u);
@@ -531,16 +531,15 @@ static void test_timed(void)
     sky_speed_step(&fast, 90000u, 1, 1700u, 18u);
     CHECK(fast.request_pm < 18u && fast.ref_rpm <= fast.target_rpm,
           "above target still reduces duty immediately");
-    boot(UINT32_MAX - 2800000u, 1u);
+    boot(UINT32_MAX - 3100000u, 1u);
     sky_menu_enable(&bench);
     tap(8); tap(2); tap(2); tap(4);
-    CHECK(bench.menu.page == UI_SETUP && bench.menu.timed.rpm == 1500u &&
-          bench.menu.timed.ms == 2000u, "timed defaults");
-    for (unsigned i = 0; i < 13; ++i) { tap(1); }
-    CHECK(bench.menu.timed.rpm == 2700u && sky_timed_trip(2700u) == 3000u, "RPM ceiling");
-    for (unsigned i = 0; i < 17; ++i) { tap(2); }
+    CHECK(bench.menu.page == UI_SETUP && bench.menu.timed.rpm == 3000u &&
+          bench.menu.timed.ms == 10000u, "timed defaults");
+    for (unsigned i = 0; i < 20; ++i) { tap(2); }
     CHECK(bench.menu.timed.rpm == 1100u && !writes, "RPM floor and no drive on setup");
-    tap(4); tap(2); tap(2); tap(2); tap(2);
+    tap(4);
+    for (unsigned i = 0; i < 20; ++i) { tap(2); }
     CHECK(bench.menu.timed.ms == 500u && !writes, "duration floor");
     tap(8); tap(2); tap(4);
     CHECK(bench.menu.page == UI_DRIVE && !writes, "separate drive page");
@@ -571,7 +570,7 @@ static void test_timed(void)
     display_ack();
     ui_key(1, 80);
     CHECK(bench.app == SKY_APP_STANDBY && !pwm_pm, "held start cannot retrigger");
-    worker.menu.timed.ms = 5500u;
+    worker.menu.timed.ms = 60500u;
     ui_key(0, 30);
     display_ack();
     tap(1);
@@ -586,35 +585,39 @@ static void test_timed(void)
           "stalled CPU1 stops before timer deadline");
     display_ack();
     tap(1);
-    speed_ms(2, 1900, 0);
+    speed_ms(2, 3900, 0);
     speed_ms(48, 1200, 0);
-    CHECK(bench.timer == TIMER_FAST && !pwm_pm && bench.app == SKY_APP_STANDBY,
-          "overspeed cancels timed drive");
+    CHECK(bench.timer == TIMER_RUN && pwm_pm && bench.app == SKY_APP_RUN,
+          "brief excursion between control ticks does not cancel timed drive");
+    speed_ms(40, 1200, 1);
+    CHECK(bench.timer == TIMER_KEY && !pwm_pm, "manual stop after excursion");
     display_ack();
     tap(1);
     start = bench.timed_start_us;
-    sample_ms(350u, 0u);
-    CHECK(bench.timer == TIMER_RUN && pwm_pm == 60u, "default ramp reaches 6 percent before feedback");
-    while (now_us - start < 1999000u)
+    sample_ms(350u, 0u); display_ack(); sample_ms(300u, 0u);
+    CHECK(bench.timer == TIMER_RUN && pwm_pm == 120u, "default ramp reaches 12 percent before feedback");
+    while (now_us - start < 9999000u)
     {
         if ((now_us - start) % 100000u == 0u) { display_ack(); }
-        speed_ms(1, 1500, 0);
+        speed_ms(1, 3000, 0);
         CHECK(bench.timer == TIMER_RUN, "valid feedback keeps default run active");
     }
-    speed_ms(1, 1500, 0);
-    CHECK(bench.timer == TIMER_DONE && !bench.speed.request_pm, "default stops at 2000 ms");
+    speed_ms(1, 3000, 0);
+    CHECK(bench.timer == TIMER_DONE && !bench.speed.request_pm, "default stops at 10000 ms");
     sample_ms(40u, 0u);
     display_ack();
     tap(1);
     start = bench.speed.started_us;
-    sample_ms(350u, 0u);
-    display_ack();
-    CHECK(bench.app == SKY_APP_RUN && now_us - start < 599000u, "new default start");
-    while (now_us - start < 599000u) { sample_ms(1u, 0u); }
-    CHECK(bench.app == SKY_APP_RUN && pwm_pm == 60u, "no early startup fault");
+    CHECK(bench.app == SKY_APP_RUN, "new default start");
+    while (now_us - start < 1999000u)
+    {
+        if ((now_us - start) % 100000u == 0u) { display_ack(); }
+        sample_ms(1u, 0u);
+    }
+    CHECK(bench.app == SKY_APP_RUN && pwm_pm == 120u, "no early startup fault");
     sample_ms(1u, 0u);
     CHECK(bench.gate.fault == SKY_FAULT_START_TIMEOUT && !pwm_pm,
-          "no feedback cuts power at 600 ms despite longer timer");
+          "no feedback cuts power at 2000 ms despite longer timer");
     uint32_t dt = capture_clock / driver_diag_hz(DD_TIMEOUT);
     capture(dt, dt / 5u, 0, 0); capture(dt, dt / 5u, 0, 0);
     CHECK(bench.pwm_rearm && bench.fault_driver_diag != DD_TIMEOUT,
@@ -630,10 +633,12 @@ static void test_timed(void)
     display_ack(); tap(1);
     CHECK(bench.app == SKY_APP_RUN && pwm_pm, "fresh start after receiver ready");
 
-    stored_timed = 0;
+    stored_timed = 15u | (4u << 5) | (6u << 9) | (8u << 13) | (6u << 17);
     boot(0u, 1u);
     sky_menu_enable(&bench);
     tap(8); tap(2); tap(2); tap(4);
+    sky_timed_config_t legacy = {1500u, 2000u, 6u, 8u, 600u};
+    CHECK(sky_timed_equal(bench.menu.timed, legacy), "V1 settings survive upgrade");
     for (unsigned i = 0; i < 12; ++i) { tap(1); }
     tap(4); tap(4); tap(1); tap(1); tap(1);
     CHECK(bench.menu.timed.start_pct == 8u, "start bounded by maximum");
@@ -673,18 +678,25 @@ static void test_timed(void)
     display_ack(); speed_ms(50u, 2600u, 0u);
     CHECK(bench.timer == TIMER_RUN, "higher target does not trip old threshold");
     speed_ms(50u, 3100u, 0u);
-    CHECK(bench.timer == TIMER_FAST && !pwm_pm && !bench.speed.timed_max_pm,
-          "new trip threshold stops motor and clears timed overrides");
+    CHECK(bench.timer == TIMER_RUN && pwm_pm && pwm_pm < 50u && bench.speed.timed_max_pm == 50u,
+          "PI reduces output above target without cancelling timed drive");
+    speed_ms(40u, 3100u, 1u);
+    speed_ms(40u, 3100u, 0u);
+    display_ack();
+    speed_ms(30u, 3100u, 1u);
+    CHECK(bench.timer == TIMER_RUN && bench.speed.mode == SKY_SPEED_PI,
+          "existing feedback above target does not veto a new timed run");
     stored_timed = 0;
     timed_writes = 0;
     boot(0u, 1u);
     sky_menu_enable(&bench);
     tap(8); tap(2); tap(2); tap(4);
-    tap(1); tap(4); tap(1); tap(4); tap(4);
-    for (unsigned i=0; i<8; ++i) { tap(1); }
-    tap(4); tap(1); tap(1); tap(1); tap(4); tap(4); tap(4);
-    for (unsigned i=0; i<7; ++i) { tap(1); }
-    sky_timed_config_t expected = {1600u, 2500u, 12u, 15u, 900u};
+    tap(1); ui_key(1, 4800); /* RPM */
+    tap(4); tap(1); ui_key(1, 6600); /* duration */
+    tap(4); tap(4); tap(1); ui_key(1, 1800); /* maximum duty */
+    tap(4); tap(1); ui_key(1, 2400); /* timeout */
+    tap(4); tap(4); tap(4); tap(1); ui_key(1, 1800); /* starting duty */
+    sky_timed_config_t expected = {10000u, 60000u, 30u, 40u, 5000u};
     CHECK(sky_timed_equal(worker.menu.timed, expected) && !timed_writes, "edit expanded limits without flash writes");
     tap(8);
     CHECK(worker.menu.timed_save == TIMED_SAVED && timed_writes == 1, "save once on exit");
@@ -694,16 +706,36 @@ static void test_timed(void)
     tap(8); tap(2); tap(2); tap(4); tap(8);
     CHECK(timed_writes == 1, "unchanged exit skips flash");
     tap(2); tap(4); display_ack(); tap(1);
-    sample_ms(390u, 0u); display_ack(); sample_ms(260u, 0u);
-    CHECK(pwm_pm == 120u, "expanded open loop limit");
-    display_ack(); speed_ms(400u, 600u, 0u);
-    CHECK(pwm_pm == 150u, "expanded closed loop limit");
+    start = bench.timed_start_us;
+    CHECK(bench.speed.target_rpm == 10000u && bench.speed.timed_timeout_ms == 5000u,
+          "full timed target accepted independently of navigation limit");
+    while (now_us - start < 4999000u)
+    {
+        if ((now_us - start) % 100000u == 0u) { display_ack(); }
+        sample_ms(1u, 0u);
+    }
+    CHECK(pwm_pm == 300u && bench.timer == TIMER_RUN, "30 percent available through 4999 ms");
+    sample_ms(1u, 0u);
+    CHECK(bench.gate.fault == SKY_FAULT_START_TIMEOUT && !pwm_pm, "timeout at 5000 ms");
+    display_ack(); tap(1); display_ack(); tap(1);
+    start = bench.timed_start_us;
+    for (unsigned i = 0; i < 30; ++i) { display_ack(); speed_ms(100u, 600u, 0u); }
+    CHECK(pwm_pm == 400u && bench.speed.ref_rpm == 10000u, "expanded closed loop limit");
+    while (now_us - start < 59999000u)
+    {
+        if ((now_us - start) % 100000u == 0u) { display_ack(); }
+        speed_ms(1u, 11000u, 0u);
+    }
+    CHECK(bench.timer == TIMER_RUN && pwm_pm && pwm_pm < 400u, "above target through 59999 ms");
+    speed_ms(1u, 11000u, 0u);
+    CHECK(bench.timer == TIMER_DONE && !bench.speed.timed_max_pm && !bench.gate.cmd.drive_value,
+          "deadline clears the command and overrides at 60000 ms");
     boot(0u, 1u); sky_menu_enable(&bench);
-    tap(8); tap(2); tap(2); tap(4); tap(1); timed_fail = 1; tap(8);
+    tap(8); tap(2); tap(2); tap(4); tap(2); timed_fail = 1; tap(8);
     CHECK(worker.menu.timed_save == TIMED_SAVE_FAILED && stored_timed == sky_timed_pack(expected),
           "save failure preserves last good settings");
     timed_fail = 0;
-    stored_timed |= 1u << 31;
+    stored_timed &= ~SKY_TIMED_V2;
     boot(0u, 1u);
     CHECK(sky_timed_equal(worker.menu.timed, (sky_timed_config_t)SKY_TIMED_DEFAULT), "bad record defaults");
     stored_timed = 0;
@@ -1873,12 +1905,14 @@ static void trial_boot(uint8_t mode, uint16_t seconds)
         .mode = mode, .seconds = seconds, .max_rpm = 1500u };
     ui_key(0, 2100);
     CHECK(bench.trial.block == TRIAL_VISION && !pwm_pm, "real frames required with valid calibration");
+    CHECK(!bench.trial.vision_ok && bench.trial.vision_issue == TRIAL_OBS_NONE,
+          "before the first observation the display reports no data");
     camera = (sky_ground_observation_t){ .quality = 90u, .valid = 1u, .path_x_mm = 900,
         .path_y_mm = 160, .entry_mm = 900, .gap_count = 2, .gap_target = 1,
         .gap_width_mm = 650, .gap_x_mm = 600, .gap_y_mm = -200 };
     trial_frame(SKY_VIEW_PATH);
     ui_key(0, 10);
-    CHECK(bench.trial.block == TRIAL_READY, "IMU and new path permit a trial");
+    CHECK(bench.trial.block == TRIAL_READY && bench.trial.vision_ok, "IMU and new path permit a trial");
 }
 
 static void trial_start(uint8_t mode, uint16_t seconds)
@@ -1918,6 +1952,23 @@ static void test_trials(void)
 {
     puts("== P1.0 autonomous trials / launch interlock / deadlines ==");
     trial_boot(TRIAL_TRACK, 5);
+    sky_panel_data_t panel;
+    camera.quality = 69u;
+    trial_frame(SKY_VIEW_PATH);
+    ui_key(0, 60);
+    CHECK(sky_panel_get(&panel) && panel.page == UI_AUTO_TEST && !panel.vision_ok &&
+          panel.vision_issue == TRIAL_OBS_INVALID && panel.block == TRIAL_VISION && !writes,
+          "low quality observation is rejected and reported through CPU2");
+    ui_key(0, 60);
+    CHECK(sky_panel_get(&panel) && !panel.vision_ok && panel.vision_issue == TRIAL_OBS_EXPIRED &&
+          panel.block == TRIAL_VISION && !writes, "expired observation remains locked");
+    camera.quality = 90u;
+    trial_frame(SKY_VIEW_PATH);
+    ui_key(0, 60);
+    CHECK(sky_panel_get(&panel) && panel.vision_ok && panel.vision_issue == TRIAL_OBS_NONE &&
+          panel.block == TRIAL_READY && !writes, "valid observation clears warning without starting");
+
+    trial_boot(TRIAL_TRACK, 5);
     sky_panel_stamp_t wrong = { .page = UI_AUTO_TEST, .generation = bench.menu.generation,
         .time_us = now_us, .trial = bench.menu.trial, .trial_ready = 1u };
     ++wrong.trial.seconds;
@@ -1934,12 +1985,14 @@ static void test_trials(void)
     trial_start(TRIAL_TRACK, 5);
     sky_ground_observation_publish(&camera);
     ui_key(0, 10);
-    CHECK(!pwm_pm && bench.trial.result == TRIAL_VISION, "replayed exposure trips tracking");
+    CHECK(!pwm_pm && bench.trial.result == TRIAL_VISION && bench.trial.vision_issue == TRIAL_OBS_INVALID,
+          "replayed exposure trips tracking");
 
     trial_start(TRIAL_TRACK, 5);
     trial_frame(SKY_VIEW_PATH);
     sample_ms(90, 0);
-    CHECK(!pwm_pm && bench.trial.result == TRIAL_VISION, "camera stopped on a good image");
+    CHECK(!pwm_pm && bench.trial.result == TRIAL_VISION && bench.trial.vision_issue == TRIAL_OBS_EXPIRED,
+          "camera stopped on a good image");
 
     trial_start(TRIAL_TRACK, 5);
     mock_imu.hang = 1u;

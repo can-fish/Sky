@@ -5,9 +5,10 @@
 #include "code/app/sky_app.h"
 #include "code/actuator/sky_bldc_feedback.h"
 #include "code/control/sky_speed.h"
+#include "../../../Common/protocol/sky_drive_pwm.h"
 
 /* 仅适用于当前固定方向的六步台架。 */
-#define SKY_BENCH_MAX_PM 150u
+#define SKY_BENCH_MAX_PM SKY_DRIVE_PWM_MAX_PM
 #if SKY_SPEED_MAX_PM > SKY_BENCH_MAX_PM
 #error "Speed output exceeds bench limit"
 #endif

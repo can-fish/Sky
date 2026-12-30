@@ -18,6 +18,7 @@ ROOT    := ../..
 CAR     := $(ROOT)/Car_TC377
 PWM_GUARD := $(ROOT)/Car_TC264/code
 INC     := -I$(CAR)
+DRIVE_PWM_HDR := $(ROOT)/Common/protocol/sky_drive_pwm.h
 PI_C    := $(CAR)/code/control/sky_speed_pi.c
 GPS_SRC := $(CAR)/code/bsp/sky_tau1201.c $(CAR)/code/estimator/sky_gps.c mocks/tau1201_mock.c
 GPS_HDR := $(CAR)/code/bsp/sky_tau1201.h $(CAR)/code/bsp/sky_tau1201_config.h mocks/tau1201_mock.h \
@@ -62,8 +63,8 @@ display: test_display$(EXE)
 	./test_display$(EXE)
 
 DISPLAY_SRC := test_display.c $(CAR)/code/app/sky_display.c $(CAR)/code/common/sky_shared.c
-test_display$(EXE): $(DISPLAY_SRC) $(CAR)/code/common/sky_vision.h $(CAR)/code/common/sky_cones.h $(CAR)/code/common/sky_display.h $(CAR)/code/common/sky_trial.h \
-                   $(CAR)/code/app/sky_lcd_font.inc $(CAR)/code/bsp/sky_st7789.h sky_test.h
+test_display$(EXE): $(DISPLAY_SRC) $(DRIVE_PWM_HDR) $(CAR)/code/common/sky_vision.h $(CAR)/code/common/sky_cones.h $(CAR)/code/common/sky_display.h $(CAR)/code/common/sky_trial.h \
+                   $(CAR)/code/app/sky_lcd_font.inc $(CAR)/code/common/sky_chassis.h $(CAR)/code/bsp/sky_st7789.h sky_test.h
 	$(CC) $(CFLAGS) $(INC) -o $@ $(DISPLAY_SRC)
 
 .PHONY: dl1b
@@ -167,7 +168,7 @@ BENCH_HDR := $(CAR)/code/app/sky_vision_link.inc $(CAR)/code/common/sky_vision.h
 bench: test_bench$(EXE)
 	./test_bench$(EXE)
 
-test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR) $(ROOT)/Common/protocol/sky_driver_diag.h
+test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR) $(DRIVE_PWM_HDR) $(ROOT)/Common/protocol/sky_driver_diag.h
 	$(CC) $(CFLAGS) $(INC) -Imocks -I$(PWM_GUARD) -o $@ $(BENCH_SRC) -lm
 
 PWM_GUARD_SRC := test_pwm_guard.c pwm_pair.c $(PWM_GUARD)/bldc_pwm_guard.c $(CAR)/code/actuator/sky_bldc.c
@@ -178,7 +179,7 @@ PWM_GUARD_HDR := $(PWM_GUARD)/bldc_pwm_guard.h $(CAR)/code/actuator/sky_bldc.h \
 pwm_guard: test_pwm_guard$(EXE)
 	./test_pwm_guard$(EXE)
 
-test_pwm_guard$(EXE): $(PWM_GUARD_SRC) $(PWM_GUARD_HDR) $(PWM_GUARD)/bldc_pot.h $(ROOT)/Common/protocol/sky_driver_diag.h
+test_pwm_guard$(EXE): $(PWM_GUARD_SRC) $(PWM_GUARD_HDR) $(DRIVE_PWM_HDR) $(PWM_GUARD)/bldc_pot.h $(ROOT)/Common/protocol/sky_driver_diag.h
 	$(CC) $(CFLAGS) $(INC) -I$(PWM_GUARD) -o $@ $(PWM_GUARD_SRC)
 
 ROUTE_SRC := $(CAR)/code/mission/sky_route.c $(CAR)/code/mission/sky_course.c

@@ -146,7 +146,8 @@ static void test_capture_limits(void)
     CHECK(frame(&f, 90000u, 180u, 1u) == 10u, "inclusive minimum period");
     CHECK(frame(&f, 110000u, 220u, 1u) == 10u, "inclusive maximum period");
     CHECK(frame(&f, 90000u, 63u, 1u) == 3u, "inclusive minimum duty");
-    CHECK(frame(&f, FRAME, 13823u, 1u) == 750u, "inclusive maximum wire duty clamps to 150 per mille");
+    CHECK(frame(&f, FRAME, 13824u, 1u) == 751u, "above previous 15 percent wire limit");
+    CHECK(frame(&f, FRAME, 36823u, 1u) == 2000u, "inclusive maximum wire duty clamps to 400 per mille");
 
     const struct {
         uint32_t period;
@@ -160,7 +161,7 @@ static void test_capture_limits(void)
         { 110001u,          210u, 1u, PWM_FAULT_PERIOD },
         {   FRAME,            0u, 1u, PWM_FAULT_WIDTH },
         {   FRAME,           64u, 1u, PWM_FAULT_WIDTH },
-        {   FRAME,        13824u, 1u, PWM_FAULT_WIDTH },
+        {   FRAME,        36824u, 1u, PWM_FAULT_WIDTH },
         {   FRAME,         FRAME, 1u, PWM_FAULT_WIDTH },
         {   FRAME,    UINT32_MAX, 1u, PWM_FAULT_WIDTH },
         {   FRAME,          200u, 0u, PWM_FAULT_CAPTURE }

@@ -1,4 +1,5 @@
 #include "bldc_pwm_guard.h"
+#include "../../Common/protocol/sky_drive_pwm.h"
 
 /* Bench limits pending scope measurements. TIM2 uses CMU_CLK0 at 100 MHz.
  * Hardware PWM can keep running after CPU0 stops. Require a change of
@@ -9,7 +10,7 @@
 #define LONG_MAX        110000u
 #define HEARTBEAT_MS        25u
 #define DUTY_LOAD         5000u
-#define DUTY_LIMIT         750u
+#define DUTY_LIMIT (DUTY_LOAD * SKY_DRIVE_PWM_MAX_PM / 1000u)
 #define TIMEOUT_MS           3u
 #define ARM_SAMPLES         20u
 #define START_FRAMES         2u
@@ -73,8 +74,9 @@ void pwm_guard_capture(volatile pwm_guard_t *g, uint32_t now, uint32_t period,
         lock(g, PWM_FAULT_HEARTBEAT, now);
         return;
     }
-    /* Allow 0.7..150.25 per mille including capture tolerance. */
-    if (high >= period || high * 10000u < period * 7u || high * 4000u > period * 601u) {
+    /* Allow 0.25 per mille of capture tolerance above the command limit. */
+    if (high >= period || high * 10000u < period * 7u ||
+        high * 4000u > period * (4u * SKY_DRIVE_PWM_MAX_PM + 1u)) {
         lock(g, PWM_FAULT_WIDTH, now);
         return;
     }
