@@ -11,6 +11,8 @@
 #define SV_DMA_WORDS (SV_TEST_WORDS + 4u)
 #define SV_LCD_WORDS (SV_DMA_WORDS + 3u)
 #define SV_PREVIEW_WORDS (SV_LCD_WORDS + 6u)
+#define SV_PROFILE_WORDS (SV_PREVIEW_WORDS + 15u)
+#define SV_CAPTURE_WORDS (SV_PROFILE_WORDS + 9u)
 #define SV_TEST_BANK_SHIFT 2u
 #define SV_TEST_BANKS 3u
 #define SV_TEST_LCD_PAUSE 1u
@@ -28,7 +30,7 @@ typedef struct {
     uint32_t camera_seq, camera_dropped, camera_us;
     uint8_t down[SV_BYTES], up[SV_BYTES];
     volatile uint32_t diag_request, diag_ready;
-    uint32_t diag[SV_PREVIEW_WORDS];
+    uint32_t diag[SV_CAPTURE_WORDS];
     volatile uint32_t test_mode;
     uint32_t test_us;
 } sky_images_t;

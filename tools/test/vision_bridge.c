@@ -10,8 +10,9 @@ volatile sky_camera_diagnostics_t g_sky_camera;
 sky_camera_stats_t g_sky_camera_stats;
 uint8_t g_sky_camera_pixels[2][SV_BYTES+1];
 static uint8_t input[512], output[SV_BYTES+128], saved[4], valid;
-static unsigned in_len, pos, out_len;
+static unsigned in_len, pos, out_len, rx_polls;
 static uint32_t now;
+uint32_t sky_camera_clock_us(void) { return now++; }
 static uint8_t test_mode;
 static uint32_t loops;
 static sky_worker_t board;
@@ -27,6 +28,7 @@ uint8_t sky_vision_load(uint8_t p[4]) { memcpy(p,saved,4); return valid; }
 uint8_t sky_vision_save(const uint8_t p[4]) { memcpy(saved,p,4); return valid=1; }
 int sky_uart_read(uint8_t data[16])
 {
+    ++rx_polls;
     unsigned n=in_len-pos;
     if (n>13) { n=13; }
     memcpy(data,input+pos,n); pos+=n;
@@ -55,8 +57,32 @@ void init_board(void)
     board.view.menu.enabled=board.debug.ready=1;
     sv_init(&board);
 }
+
+/* Run before the first command. Probe the idle read interval across STM
+ * wrap, then simulate a partial header which must be serviced immediately. */
+int camera_idle_rx_test(void)
+{
+    rx_polls=0;
+    sky_vision_poll(&board,UINT32_MAX-9u);
+    sky_vision_poll(&board,13u);
+    if (rx_polls!=1u) { return 0; }
+    sky_vision_poll(&board,14u);
+    if (rx_polls!=2u) { return 0; }
+    sv.used=1;
+    sv.last=14u;
+    sky_vision_poll(&board,15u);
+    sv_init(&board);
+    return rx_polls==3u;
+}
 void simulate(int camera, int run)
 {
+    g_sky_camera.chip_id=camera ? 0x1324u : 0u;
+    g_sky_camera_stats.timing_valid=camera!=0;
+    g_sky_camera_stats.timing_mask=camera ? 0x1ffu : 0u;
+    g_sky_camera_stats.timing_retried=camera ? 0x02u : 0u;
+    g_sky_camera_stats.vblank_ab=0x002e002du;
+    g_sky_camera_stats.auto_control=0x0103;
+    g_sky_camera_stats.aec_limits=0x01e00001u;
     board.view.app=run ? SKY_APP_RUN : SKY_APP_STANDBY;
     g_sky_camera.status=camera ? SKY_CAMERA_FRAME_READY : SKY_CAMERA_NO_ACK;
     for (unsigned i=0;i<SV_BYTES;i++) { g_sky_camera_pixels[0][i]=(uint8_t)i; }
@@ -96,6 +122,7 @@ static void refresh(void)
     static const uint32_t bases[]={0x60008000u,0xB0010000u,0xB0020000u};
     g_sky_camera_stats.last_dma_base=bases[g_sky_camera_stats.requested_bank];
     g_sky_camera.t_capture_us=now;
+    ++g_sky_camera_stats.fv_rises;
     ++g_sky_camera.seq;
     board.view.keys=0;
     mock_menu();

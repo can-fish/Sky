@@ -71,30 +71,30 @@ void core1_main(void)
         uint8_t work = 0;
 #if SKY_CAMERA_MODE == 2
         ++loops;
-        work = sky_mt9v03x_poll();
+        work = sky_mt9v03x_poll_at(t);
         /* Limit uncached mailbox reads even when no FV edges arrive. */
         static uint32_t last_diag_us;
-        if (t-last_diag_us>=2000u) {
+        if (!g_sky_camera_stats.lcd_hold && t-last_diag_us>=2000u) {
             last_diag_us=t;
             test_mode=sky_camera_diag_poll((uint32_t)(IfxStm_get(&MODULE_STM0) / ticks),loops);
         }
 #endif
 #if SKY_TFT_ENABLED
-        if (lcd && !g_sky_lcd_errors)
-        {
-            uint8_t mode=test_mode;
+        uint8_t display_allowed=lcd && !g_sky_lcd_errors;
 #if SKY_CAMERA_MODE == 2
-            if (!(mode & SV_LCD_UNSCHEDULED) && g_sky_camera_stats.lcd_hold) {
-                mode|=SV_TEST_LCD_PAUSE;
-            }
-#endif
-            /* poll() may just have published an image stamped AFTER t.
-             * Keep t for the load meter, sample display time after publication. */
-            uint32_t display_us=work ? (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks) : t;
-            work |= sky_display_poll_test(display_us,mode);
+        /* Defer the uncached image copy as well as LCD writes during FV.
+         * The unscheduled diagnostic retains the old path for comparison. */
+        if (!(test_mode & SV_LCD_UNSCHEDULED) && g_sky_camera_stats.lcd_hold) {
+            display_allowed=0;
         }
 #endif
-        sky_meter_add(&meter, 1, t, (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks), work);
+        if (display_allowed)
+        {
+            uint32_t display_us=work ? (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks) : t;
+            work |= sky_display_poll_test(display_us,test_mode);
+        }
+#endif
+        sky_meter_add(&meter, 1, t, work ? (uint32_t)(IfxStm_get(&MODULE_STM0) / ticks) : t, work);
         /* Diagnostic only: space out idle GPIO/STM reads without changing
          * PCLK, DMA requests, interrupt state or active display transfers. */
         if ((test_mode & SV_TEST_QUIET) && !work) {

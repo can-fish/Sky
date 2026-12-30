@@ -88,7 +88,7 @@
 /**************************** 过热保护 ****************************/
 #define  OVERHEAT_PROTECTION_DISPOSE    (1)             // 过热保护处理方法    0: 触发后关闭所有输出 电机滑行  1: 触发后电机直接刹车  2:限幅20%输出
 
-#define  OVERHEAT_PROTECTION            DRIVER_DISABLE  // 是否开启电机过热保护功能(默认关闭)   DRIVER_ENABLE: 开启电机过热保护  DRIVER_DISABLE: 不开启电机过热保护
+#define  OVERHEAT_PROTECTION            DRIVER_ENABLE   // 60 C or invalid motor NTC latches a fault until reset.
 
 #define  OVERHEAT_TEMPERATURE_MAX       (60.0f)         // 电机过热保护触发温度 默认60摄氏度 若超过此值将触发过热保护功能并执行对应处理方法 驱动板ERR灯低频闪烁(500ms）
 /**************************** 过热保护 ****************************/

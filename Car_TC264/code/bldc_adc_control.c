@@ -37,6 +37,7 @@
 
 
 bldc_adc_struct adc_information;
+volatile bldc_phase_peaks_t phase_peaks;
 
 float abc_conversion_fraction = 0;
 
@@ -103,45 +104,6 @@ battery_state_enum battery_check(float voltage_data)
     return battery_state;
 }
 
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     电机温度计算
-// 参数说明     adc_val     NTC引脚采样值
-// 返回参数     float       电机当前温度
-// 使用示例     calculate_motor_temperature(1800);
-// 备注信息
-//-------------------------------------------------------------------------------------------------------------------
-float calculate_motor_temperature(uint16 adc_val)
-{
-    const float R0 = 10000.0f;          // 25摄氏度 时阻值
-
-    const float B = 3950.0f;            // 热敏指数
-
-    const float T0_kelvin = 298.15f;    // 25摄氏度 = 298.15K
-
-    float temperature = 0.0f;
-
-    if(adc_val != 0)
-    {
-        float Rt = 10000.0f * (4095.0f / (4095.0f - (float)adc_val) - 1.0f);    // 计算NTC电阻值
-
-        if(Rt >= 0)
-        {
-            temperature = 1.0f / (1.0f/T0_kelvin + log(Rt/R0)/B);
-        }
-        else
-        {
-            temperature = 300.0f;       // 返回错误值
-        }
-    }
-    else
-    {
-        temperature = 300.0f;           // 返回错误值
-    }
-
-    return temperature - 273.15f;       // 开尔文 → 摄氏度
-}
-
-
 void bldc_adc_loop(void)
 {
     uint16 adc_value_a_phase            = 0;
@@ -185,6 +147,8 @@ void bldc_adc_loop(void)
 
     adc_information.current_c           = (float)(adc_value_c_phase   - adc_value_vref) * abc_conversion_fraction;    // 计算C相电流
 
+    bldc_phase_observe(&phase_peaks, adc_information.current_a, adc_information.current_b, adc_information.current_c);
+
     adc_information.current_bus         = (float)(adc_value_bus_phase - adc_value_vref) * bus_conversion_fraction;    // 计算母线电流
 
     adc_information.current_bus_filter  = (adc_information.current_bus_filter * 19 + adc_information.current_bus) / 20;
@@ -193,7 +157,8 @@ void bldc_adc_loop(void)
 
     adc_information.battery_voltage     = adc_information.battery_voltage * BATTERY_RECTIFY_COEFFICIENT;              // 电池电压数据矫正
 
-    adc_information.motor_ntc_value     = calculate_motor_temperature(adc_value_ntc);                                 // 计算电机温度
+    adc_information.motor_ntc_raw       = adc_value_ntc;
+    adc_information.motor_ntc_value     = bldc_ntc_celsius(adc_value_ntc);                                 // 计算电机温度
 
     motor_control.battery_state         = battery_check(adc_information.battery_voltage);                             // 电池电压状态检测
 }

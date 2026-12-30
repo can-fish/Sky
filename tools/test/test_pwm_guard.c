@@ -1,5 +1,7 @@
 #include "bldc_pwm_guard.h"
 #include "bldc_pot.h"
+#include "bldc_stop.h"
+#include "bldc_monitor.h"
 #include "sky_test.h"
 
 extern int pwm_pair_test(void);
@@ -315,8 +317,29 @@ static void test_adc_mode(void)
     CHECK((int)DD_HEARTBEAT==(int)PWM_FAULT_HEARTBEAT,"diagnostic numbering");
 }
 
+static void test_motor_monitor(void)
+{
+    bldc_phase_peaks_t p = {0};
+    bldc_phase_observe(&p, -6.0f, 3.0f, 2.0f);
+    bldc_phase_observe(&p, 1.0f, -4.0f, -2.0f);
+    CHECK(p.a == 6.0f && p.b == 4.0f && p.c == 2.0f, "independent absolute peaks");
+    float room = bldc_ntc_celsius(2048u);
+    CHECK(room > 24.9f && room < 25.1f && !bldc_ntc_trip(2048u, room, 60.0f), "10k NTC at room temperature");
+    CHECK(bldc_ntc_trip(800u, bldc_ntc_celsius(800u), 60.0f) &&
+          bldc_ntc_trip(816u, 60.0f, 60.0f), "hot and exact temperature limit");
+    CHECK(bldc_ntc_trip(0u, 25.0f, 60.0f) && bldc_ntc_trip(4095u, 25.0f, 60.0f) &&
+          !bldc_ntc_valid(16u) && !bldc_ntc_valid(4079u), "open and short cannot masquerade as ambient");
+    CHECK(bldc_stop_mode(BLDC_BRAKE, 9, 1, 1200) == BLDC_BRAKE, "startup handshake stays parked");
+    CHECK(bldc_stop_mode(BLDC_DRIVE, 5, 1, 3000) == BLDC_BRAKE, "manual neutral brakes immediately");
+    CHECK(bldc_stop_mode(BLDC_DRIVE, 9, 1, -501) == BLDC_COAST &&
+          bldc_stop_mode(BLDC_COAST, 0, 1, 501) == BLDC_COAST, "coast in both directions");
+    CHECK(bldc_stop_mode(BLDC_COAST, 0, 1, 500) == BLDC_BRAKE &&
+          bldc_stop_mode(BLDC_COAST, 0, 0, 3000) == BLDC_BRAKE, "low RPM or fault ends coast");
+}
+
 int main(void)
 {
+    test_motor_monitor();
     test_adc_mode();
     CHECK(pwm_pair_test() == 0, "paired TC377/TC264");
     printf("== TC264 PWM validation, timeout and re-authorization ==\n");

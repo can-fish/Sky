@@ -259,6 +259,7 @@ static void spe0_pattern_init_cfg (void)
 //-------------------------------------------------------------------------------------------------------------------
 void spe0_pattern_cfg (void)
 {
+    /* Hall resync must respect the live table, including coast and brake. */
     spe_g.start_pattern = GTM_SPE0_CTRL_STAT.B.NIP;
 
     switch (spe_g.start_pattern)
@@ -267,37 +268,37 @@ void spe0_pattern_cfg (void)
             GTM_SPE0_CTRL_STAT.B.SPE_PAT_PTR        = PAT_PTR_0;
             GTM_SPE0_CTRL_STAT.B.PIP                = HALL_HARDWARE_ORDER_5;
             GTM_SPE0_CTRL_STAT.B.AIP                = HALL_HARDWARE_ORDER_0;
-            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = MOTOR_FOREWARD_0;
+            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = GTM_SPE0_OUT_PAT0.U;
             break;
         case HALL_HARDWARE_ORDER_1:
             GTM_SPE0_CTRL_STAT.B.SPE_PAT_PTR        = PAT_PTR_1;
             GTM_SPE0_CTRL_STAT.B.PIP                = HALL_HARDWARE_ORDER_0;
             GTM_SPE0_CTRL_STAT.B.AIP                = HALL_HARDWARE_ORDER_1;
-            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = MOTOR_FOREWARD_1;
+            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = GTM_SPE0_OUT_PAT1.U;
             break;
         case HALL_HARDWARE_ORDER_2:
             GTM_SPE0_CTRL_STAT.B.SPE_PAT_PTR        = PAT_PTR_2;
             GTM_SPE0_CTRL_STAT.B.PIP                = HALL_HARDWARE_ORDER_1;
             GTM_SPE0_CTRL_STAT.B.AIP                = HALL_HARDWARE_ORDER_2;
-            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = MOTOR_FOREWARD_2;
+            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = GTM_SPE0_OUT_PAT2.U;
             break;
         case HALL_HARDWARE_ORDER_3:
             GTM_SPE0_CTRL_STAT.B.SPE_PAT_PTR        = PAT_PTR_3;
             GTM_SPE0_CTRL_STAT.B.PIP                = HALL_HARDWARE_ORDER_2;
             GTM_SPE0_CTRL_STAT.B.AIP                = HALL_HARDWARE_ORDER_3;
-            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = MOTOR_FOREWARD_3;
+            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = GTM_SPE0_OUT_PAT3.U;
             break;
         case HALL_HARDWARE_ORDER_4:
             GTM_SPE0_CTRL_STAT.B.SPE_PAT_PTR        = PAT_PTR_4;
             GTM_SPE0_CTRL_STAT.B.PIP                = HALL_HARDWARE_ORDER_3;
             GTM_SPE0_CTRL_STAT.B.AIP                = HALL_HARDWARE_ORDER_4;
-            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = MOTOR_FOREWARD_4;
+            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = GTM_SPE0_OUT_PAT4.U;
             break;
         case HALL_HARDWARE_ORDER_5:
             GTM_SPE0_CTRL_STAT.B.SPE_PAT_PTR        = PAT_PTR_5;
             GTM_SPE0_CTRL_STAT.B.PIP                = HALL_HARDWARE_ORDER_4;
             GTM_SPE0_CTRL_STAT.B.AIP                = HALL_HARDWARE_ORDER_5;
-            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = MOTOR_FOREWARD_5;
+            GTM_SPE0_OUT_CTRL.B.SPE_OUT_CTRL        = GTM_SPE0_OUT_PAT5.U;
             break;
         default:
             break;
@@ -562,7 +563,11 @@ void advance_switch(void)
 
     if(spe_state == 0)
     {
-        if(motor_control.brake_flag == 1)
+        if(motor_control.brake_flag == BLDC_COAST)
+        {
+            spe_state = 3;
+        }
+        else if(motor_control.brake_flag == BLDC_BRAKE)
         {
             spe_state = 4;                  // 刹车
         }
@@ -602,12 +607,12 @@ void advance_switch(void)
 
         case 3:
         {
-            GTM_SPE0_OUT_PAT0.U = MOTOR_BRAKE;          // 关闭输出
-            GTM_SPE0_OUT_PAT1.U = MOTOR_BRAKE;
-            GTM_SPE0_OUT_PAT2.U = MOTOR_BRAKE;
-            GTM_SPE0_OUT_PAT3.U = MOTOR_BRAKE;
-            GTM_SPE0_OUT_PAT4.U = MOTOR_BRAKE;
-            GTM_SPE0_OUT_PAT5.U = MOTOR_BRAKE;
+            GTM_SPE0_OUT_PAT0.U = MOTOR_CLOSE;          // 关闭输出
+            GTM_SPE0_OUT_PAT1.U = MOTOR_CLOSE;
+            GTM_SPE0_OUT_PAT2.U = MOTOR_CLOSE;
+            GTM_SPE0_OUT_PAT3.U = MOTOR_CLOSE;
+            GTM_SPE0_OUT_PAT4.U = MOTOR_CLOSE;
+            GTM_SPE0_OUT_PAT5.U = MOTOR_CLOSE;
         }break;
 
         case 4:

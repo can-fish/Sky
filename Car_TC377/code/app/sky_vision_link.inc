@@ -13,7 +13,8 @@ enum { SV_OK, SV_BAD, SV_LOCKED, SV_ORDER, SV_BUSY, SV_NO_FRAME, SV_FLASH };
 static struct {
     uint8_t rx[490], tx[490];
     uint16_t used, sent, length, transfer;
-    uint32_t last, activity, image_id, shot, shot_time;
+    uint32_t last, activity, image_id, shot, shot_time, rx_empty_us;
+    uint8_t rx_empty;
     uint8_t session, part, testing;
     uint8_t streaming, format, threshold;
     uint16_t offset, size, crc;
@@ -170,6 +171,8 @@ static void survey_command(sky_worker_t *w, uint32_t now, const uint8_t *p, unsi
 #define SV_CAMERA_DMA 19u
 #define SV_CAMERA_LCD 20u
 #define SV_CAMERA_PREVIEW 21u
+#define SV_CAMERA_PROFILE 22u
+#define SV_CAMERA_CAPTURE 23u
 #define MAP_WORDS 24u
 #define REGION_BYTES 24u
 static uint32_t sv32(const uint8_t *p) { return sv16(p)|((uint32_t)sv16(p+2)<<16); }
@@ -253,7 +256,8 @@ static void sv_command(sky_worker_t *w, uint32_t now)
     unsigned n=sv16(sv.rx+4);
     uint8_t ok=sv_allowed(w) && now-w->view.report_us<30000u;
     uint8_t is_test=op==SV_CAMERA_TEST || op==SV_CAMERA_DMA || op==SV_CAMERA_LCD;
-    uint8_t is_diag=op==SV_CAMERA_DIAG || op==SV_CAMERA_PREVIEW;
+    uint8_t is_profile=op==SV_CAMERA_PROFILE || op==SV_CAMERA_CAPTURE;
+    uint8_t is_diag=op==SV_CAMERA_DIAG || op==SV_CAMERA_PREVIEW || is_profile;
     if (sv.testing && !is_test && !is_diag) { sv_test_stop(); }
     if (op==SV_INFO && !n)
     {
@@ -266,6 +270,7 @@ static void sv_command(sky_worker_t *w, uint32_t now)
     if (op==15u) { survey_command(w,now,p,n,out); return; }
     if (op==SV_MAP_V2) { survey_v2(w,now,p,n,out); return; }
     if (!ok) { sv_response(SV_LOCKED,0); return; }
+    if (is_profile && !sv_test_allowed(w,now)) { sv_response(SV_LOCKED,0); return; }
     /* 18 retains its old range and layout. 19 takes a bank index above
      * the two load flags, never an address supplied by the client. */
     /* Command 20 uses only the upper nibble, always on DSPR1. */
@@ -425,7 +430,9 @@ uint8_t sky_vision_poll(sky_worker_t *w, uint32_t now)
             (sv.rx[2]!=SV_CAMERA_DIAG && sv.rx[2]!=SV_CAMERA_PREVIEW && !sv_test_allowed(w,now))) {
             sv_response(SV_LOCKED,0);
         } else if (sky_load_acquire(&m->diag_ready)==m->diag_request) {
-            unsigned words=sv.rx[2]==SV_CAMERA_PREVIEW ? SV_PREVIEW_WORDS :
+            unsigned words=sv.rx[2]==SV_CAMERA_CAPTURE ? SV_CAPTURE_WORDS :
+                           sv.rx[2]==SV_CAMERA_PROFILE ? SV_PROFILE_WORDS :
+                           sv.rx[2]==SV_CAMERA_PREVIEW ? SV_PREVIEW_WORDS :
                            sv.rx[2]==SV_CAMERA_LCD ? SV_LCD_WORDS :
                            sv.rx[2]==SV_CAMERA_DMA ? SV_DMA_WORDS :
                            sv.rx[2]==SV_CAMERA_TEST ? SV_TEST_WORDS : SV_CAMERA_WORDS;
@@ -437,8 +444,14 @@ uint8_t sky_vision_poll(sky_worker_t *w, uint32_t now)
         return 1;
     }
     if (sv.streaming) { sv_frame_poll(w,now); return 1; }
+    /* An idle poll otherwise reads several ASCLIN registers on every
+     * CPU2 pass. At 921600 8N1, 24 us spans <3 bytes of a 16-byte FIFO.
+     * Never delay reception mid-packet, UART output or active transfers. */
+    if (!sv.used && sv.rx_empty && now-sv.rx_empty_us<24u) { return 0; }
     uint8_t data[16];
     int n=sky_uart_read(data);
+    sv.rx_empty=n==0;
+    if (sv.rx_empty) { sv.rx_empty_us=now; }
     if (n<0 || now-sv.last>150000u) { sv.used=0; }
     if (n<=0) { return 0; }
     sv.last=now;

@@ -1,6 +1,8 @@
 """Run against the host vision_bridge DLL. No serial port required."""
 import ctypes as ct
+import io
 import sys
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import camera_diag as diag
@@ -36,12 +38,46 @@ def rejected(payload, code, op=18):
 if __name__ == "__main__":
     board = ct.CDLL(sys.argv[1])
     board.init_board()
+    assert board.camera_idle_rx_test()
     board.simulate(1, 0)
     dev = diag.link.Device(MockPort())
     assert dev.info().allowed
     preview = diag.preview_snapshot(dev)
     assert preview["version"] == 1 and not preview["lcd_errors"]
     rejected(b"\x01", 1, 21)
+    rejected(b"\x01", 1, 22)
+    rejected(b"\x01", 1, 23)
+    start = diag.profile_snapshot(dev)
+    assert start["timing_mask"] == 0x1ff and start["timing_retried"] == 2
+    old_call = dev.call
+    def legacy_call(op):
+        if op == 23:
+            raise diag.link.Rejected(1)
+        return old_call(op)
+    with patch.object(dev, "call", legacy_call):
+        assert "timing_mask" not in diag.profile_snapshot(dev)
+    text = io.StringIO()
+    with redirect_stdout(text):
+        diag.print_timing(dict(start, timing_valid=0, timing_mask=0x1ef))
+        diag.profile_report(dict(start, trl_at_end=0xffffffff, lost_events=0xffffffff),
+                            dict(start, now_us=start["now_us"]+1000000, good=start["good"]+65,
+                                 drops=start["drops"]+1, dma_lost=1, trl_short_one=1))
+    assert "unavailable=0xD5" in text.getvalue() and "shutter_setpoint=0 rows + NA" in text.getvalue()
+    assert "trl_at_end=1" in text.getvalue() and "trl_short_one=1" in text.getvalue()
+    assert start["chip_id"] == 0x1324 and start["vblank_ab"] == 0x002e002d
+    assert start["timing_valid"] and start["auto_control"] == 0x0103
+    assert start["aec_limits"] == 0x01e00001 and not start["scans"]
+    model = dev.call(9)
+    dev.call(10, b"\x01" + model[1:])
+    with patch.object(diag.time, "sleep", lambda t: board.camera_test_advance(int(t*1e6))):
+        diag.profile_camera(dev, 2)
+    end = diag.profile_snapshot(dev)
+    assert end["scans"] and end["scan_work_us"] and end["fv_rises"] > start["fv_rises"]
+    dev.upload(bytes(188 * 80), lambda _: None)
+    rejected(b"", 2, 22)
+    rejected(b"", 2, 23)
+    dev.call(diag.link.CLEAR)
+    dev.call(10, model)
     with patch.object(diag.time, "sleep", lambda t: board.camera_test_advance(int(t*1e6))):
         diag.compare(dev, 2)
         diag.compare(dev, 2, memory=True)
@@ -84,6 +120,8 @@ if __name__ == "__main__":
     rejected(b"\x01\x02", 1)
     test(dev, 10, True)
     board.simulate(1, 1)
+    rejected(b"", 2, 22)
+    rejected(b"", 2, 23)
     rejected(b"\x10", 2, 20)
     rejected(b"\x04", 2, 19)
     assert board.camera_requested_bank() == 0

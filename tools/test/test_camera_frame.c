@@ -1,8 +1,58 @@
 #include <assert.h>
 #include "code/bsp/sky_camera_frame.h"
 
+static unsigned tries[256], delays;
+static uint8_t read_test_word(uint8_t address, uint8_t reg, uint16_t *value)
+{
+    assert(address==0x90);
+    ++tries[reg];
+    *value=0xffffu;
+    if ((reg==0xce && tries[reg]==1) || (reg==0xd5 && tries[reg]<=3)) { return 0; }
+    *value=reg;
+    return 1;
+}
+static void wait_test_us(uint32_t us) { assert(us==100); ++delays; }
+
+static void timing_test(void)
+{
+    sky_camera_stats_t s={0};
+    sky_camera_read_timing(&s,0x90,read_test_word,wait_test_us);
+    assert(!s.timing_valid && s.timing_mask==0x1ef && s.timing_retried==0x12);
+    assert(tries[0xce]==2 && tries[0xd5]==3 && delays==3);
+    assert(s.vblank_ab==0x00ce0006u && s.coarse_ab==0x00d2000bu);
+    assert(s.fine_ab==0x00d80000u && s.aec_limits==0x00ad00acu && s.auto_control==0xaf);
+    sky_camera_read_timing(&s,0x90,read_test_word,wait_test_us);
+    assert(s.timing_valid && s.timing_mask==0x1ff && !s.timing_retried && s.fine_ab==0x00d800d5u);
+}
+
+static void tail_test(void)
+{
+    sky_camera_stats_t s={.last_good_raw=15120};
+    sky_camera_tail_t tail={.at_end=1,.after_drain=1,.after_stop=1};
+    assert(sky_camera_tail_record(&s,&tail,15119));
+    assert(s.trl_at_end==1 && s.trl_short_one==1 && !s.trl_drain && !s.trl_stop);
+    tail.at_end=0;
+    assert(sky_camera_tail_record(&s,&tail,15118));
+    tail.after_drain=0;
+    assert(sky_camera_tail_record(&s,&tail,15120));
+    assert(s.trl_at_end==1 && s.trl_drain==1 && s.trl_stop==1 && s.trl_short_one==1);
+    tail=(sky_camera_tail_t){.busy=1,.timeout=1,.overrun=1};
+    assert(!sky_camera_tail_record(&s,&tail,15120));
+    assert(s.drain_busy==1 && s.drain_timeout==1 && s.src_overrun==1);
+    tail.overrun=0;
+    assert(!sky_camera_frame_consistent(&tail,15120,1263));
+    tail.timeout=0;
+    tail.overrun=1;
+    assert(!sky_camera_frame_consistent(&tail,15120,1263));
+    tail.overrun=0;
+    assert(sky_camera_frame_consistent(&tail,15120,1263));
+    assert(!sky_camera_frame_consistent(&tail,15120,1264));
+}
+
 int main(void)
 {
+    timing_test();
+    tail_test();
     sky_camera_stats_t window={0};
     sky_camera_window(&window,UINT32_MAX-4999u,1);
     assert(window.lcd_hold);
@@ -10,6 +60,9 @@ int main(void)
     assert(!window.lcd_hold && window.fv_high_us==5000u);
     sky_camera_window(&window,10000,1);
     assert(window.lcd_hold && window.fv_period_us==15000u);
+    assert(window.fv_rises==2u);
+    sky_camera_window(&window,10001,1);
+    assert(window.fv_rises==2u);
     sky_camera_window(&window,15000,0);
     assert(!window.lcd_hold);
     sky_camera_window(&window,24950,0);

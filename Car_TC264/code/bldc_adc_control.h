@@ -36,6 +36,7 @@
 #define _BLDC_ADC_CONTROL_H_
 
 #include "zf_common_headfile.h"
+#include "bldc_monitor.h"
 
 #define POTENTIOMETER_PORT      (ADC2_CH11_A45)     // 板载电位器读取通道
 #define BATTERY_PHASE_PORT      (ADC2_CH12_A46)     // 电源电压读取通道
@@ -61,6 +62,7 @@ typedef struct
 {
     float battery_voltage;                          // 电池电压
     float potentiometer_value;                      // 板载电位器数值 范围 0 ~ 1
+    uint16 motor_ntc_raw;
     float motor_ntc_value;                          // 电机温度数值
 
     float current_bus;                              // 母线电流
@@ -73,6 +75,7 @@ typedef struct
 }bldc_adc_struct;
 
 extern bldc_adc_struct adc_information;
+extern volatile bldc_phase_peaks_t phase_peaks;
 
 void bldc_adc_loop(void);
 

@@ -436,7 +436,7 @@ void sky_debug_poll(sky_debug_t *d, uint32_t now_us, sky_app_state_t app,
         append(d, " target_pm="); number(d, (uint32_t)gate->cmd.drive_value);
         append(d, " duty_pm="); number(d, motor->duty_pm);
         append(d, " fault="); append(d, NAME(fault_names, gate->fault));
-        append(d, " ctrl="); append(d, NAME(speed_names, speed->mode));
+        append(d, " ctrl="); append(d, speed->decel_steps ? "DECEL" : NAME(speed_names, speed->mode));
         append(d, " target_rpm="); number(d, speed->target_rpm);
         append(d, " ref_rpm="); number(d, speed->ref_rpm);
         append(d, " speed_clip="); number(d, speed->limited || gate->limited);

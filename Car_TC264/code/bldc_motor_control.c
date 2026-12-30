@@ -256,7 +256,8 @@ void motor_check(void)
 
 #if OVERHEAT_PROTECTION == DRIVER_ENABLE                        // 启动电机过热保护功能
 
-    if(adc_information.motor_ntc_value >= OVERHEAT_TEMPERATURE_MAX) // 当温度超过阈值时 将保护状态更新
+    if (motor_control.protect_state == NORMAL_RUN &&
+        bldc_ntc_trip(adc_information.motor_ntc_raw, adc_information.motor_ntc_value, OVERHEAT_TEMPERATURE_MAX))
     {
         motor_control.protect_state = OVERHEAT;
     }
@@ -268,15 +269,8 @@ void motor_check(void)
     spe_g.speed.duty = pwm_in_duty;
 
 #if BLDC_BRAKE_ENABLE == DRIVER_ENABLE
-    if(spe_g.speed.duty <= 10)                                  // 当占空比极小时 将刹车标志位 置位
-    {
-        motor_control.brake_flag = 1;                           // 刹车标志位置位
-    }
-    else
-    {
-        motor_control.brake_flag = 0;                           // 刹车标志位清除
-    }
-
+    motor_control.brake_flag = bldc_stop_mode(last_brake_flag, spe_g.speed.duty,
+                                               pwm_coast_allowed, motor_control.motor_speed);
 #endif
 
     if(last_brake_flag != motor_control.brake_flag || last_protect_state != motor_control.protect_state)   // 如果刹车状态 或者 保护状态 有变化 则更新换相表
@@ -315,7 +309,7 @@ void motor_duty_output(void)
             ouput_duty = 5;
         }
     }
-    if(motor_control.brake_flag == 1)
+    if(motor_control.brake_flag != BLDC_DRIVE)
     {
         ouput_duty = 5;
     }

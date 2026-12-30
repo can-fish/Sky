@@ -37,7 +37,15 @@ typedef struct {
      * completed attempt, not the requested target. */
     uint32_t requested_bank, last_dma_base;
     uint32_t read_mode_ab, pixel_control, hblank_ab;
+    /* At startup only. Low/high halves are context A/B, or min/max. */
+    uint32_t vblank_ab, coarse_ab, fine_ab, aec_limits, auto_control;
+    uint32_t timing_mask, timing_retried;
+    uint8_t timing_valid;
+    /* First observed TRL per attempt, plus independent overlapping evidence. */
+    uint32_t trl_at_end, trl_drain, trl_stop, trl_short_one;
+    uint32_t src_overrun, drain_busy, drain_timeout;
     uint32_t fv_rise_us, fv_period_us, fv_high_us, deferred_lines;
+    uint32_t fv_rises;
     uint8_t fv_high, have_rise, lcd_hold;
 } sky_camera_stats_t;
 
@@ -50,6 +58,7 @@ static inline void sky_camera_window(sky_camera_stats_t *s,uint32_t now,uint8_t 
     if (fv!=s->fv_high) {
         s->fv_high=fv;
         if (fv) {
+            ++s->fv_rises;
             s->fv_period_us=s->have_rise ? age : 0u;
             s->fv_rise_us=now;
             s->have_rise=1u;
@@ -71,6 +80,8 @@ extern sky_camera_stats_t g_sky_camera_stats;
 /* CPU1 only. A published slot remains intact until a newer complete frame is published. */
 extern uint8_t g_sky_camera_pixels[2][SKY_CAMERA_WIDTH * SKY_CAMERA_HEIGHT + 1u];
 uint8_t sky_mt9v03x_poll(void);
+uint8_t sky_mt9v03x_poll_at(uint32_t now);
+uint32_t sky_camera_clock_us(void);
 #endif
 
 #endif

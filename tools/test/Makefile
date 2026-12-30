@@ -172,7 +172,8 @@ test_bench$(EXE): $(BENCH_SRC) $(BENCH_HDR) $(DRIVE_PWM_HDR) $(ROOT)/Common/prot
 	$(CC) $(CFLAGS) $(INC) -Imocks -I$(PWM_GUARD) -o $@ $(BENCH_SRC) -lm
 
 PWM_GUARD_SRC := test_pwm_guard.c pwm_pair.c $(PWM_GUARD)/bldc_pwm_guard.c $(CAR)/code/actuator/sky_bldc.c
-PWM_GUARD_HDR := $(PWM_GUARD)/bldc_pwm_guard.h $(CAR)/code/actuator/sky_bldc.h \
+PWM_GUARD_HDR := $(PWM_GUARD)/bldc_pwm_guard.h $(PWM_GUARD)/bldc_monitor.h $(PWM_GUARD)/bldc_stop.h \
+                 $(CAR)/code/actuator/sky_bldc.h \
                  $(CAR)/code/bsp/sky_pwm.h $(GATE_C:.c=.h) $(CAR)/code/app/sky_app.h \
                  $(CAR)/code/actuator/sky_bldc_feedback.h $(wildcard $(CAR)/code/control/sky_speed*.h) \
                  $(CAR)/code/common/sky_contracts.h $(CAR)/code/common/sky_stamp.h sky_test.h
@@ -180,7 +181,7 @@ pwm_guard: test_pwm_guard$(EXE)
 	./test_pwm_guard$(EXE)
 
 test_pwm_guard$(EXE): $(PWM_GUARD_SRC) $(PWM_GUARD_HDR) $(DRIVE_PWM_HDR) $(PWM_GUARD)/bldc_pot.h $(ROOT)/Common/protocol/sky_driver_diag.h
-	$(CC) $(CFLAGS) $(INC) -I$(PWM_GUARD) -o $@ $(PWM_GUARD_SRC)
+	$(CC) $(CFLAGS) $(INC) -I$(PWM_GUARD) -o $@ $(PWM_GUARD_SRC) -lm
 
 ROUTE_SRC := $(CAR)/code/mission/sky_route.c $(CAR)/code/mission/sky_course.c
 ROUTE_HDR := $(CAR)/code/mission/sky_route.h $(CAR)/code/mission/sky_course.h \

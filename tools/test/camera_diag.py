@@ -12,6 +12,9 @@ and R05/RCD. Register pairs have context A in the low 16 bits.
 --lcd-hz 10 runs just the scheduled 10 Hz test, then restores 15 Hz.
 --preview reads command 21, counting completed LCD camera-page refreshes
 by image state. The reported age is at composition, not transmission end.
+--profile reads command 23 (22 on older firmware) in standby. Reports startup timing registers,
+FV edges, accepted frames and completed scans of distinct live preview frames.
+Does not enable the model, change exposure or renew a diagnostic lease.
 Command 20: bits 5:4 = 0/1/2 for 15/5/10 Hz, 6 disables FV scheduling,
 7 selects single-pixel transfers. The low nibble must be zero.
 Use the camera page in standby and close other serial clients first. SV command
@@ -21,12 +24,12 @@ status byte. Counters start at boot. Times are wrapping board microseconds.
 Each failed attempt is counted once, in priority order:
   timeout_low/high  FV level at timeout after arming (not proof of a stuck pin)
   dma_lost          DMA request lost on a completed frame
-  counter           DMA remaining count disagrees with destination offset
+  counter           inconsistent DMA counts, ERU overrun or unsettled frame end
   length            unsupported sample count after all other checks passed
 lost_events includes simultaneous timeouts. short_one/long_one are subsets of
 length relative to the last valid raw count. bad_flags retains the last error:
 1 timeout, 2 request lost, 4 counter mismatch, 8 unsupported length, 16 FV high.
-32 TRL already set before the drain delay, 64 ERU0 source overrun.
+32 TRL already set before the drain delay, 64 ERU0 source overrun, 128 drain timeout.
 bad_elapsed_us includes time waiting for FV. max_gap_us spans successful frames.
 No attempts can also mean capture was never armed. Check status and good_us.
 """
@@ -129,13 +132,114 @@ LCD_FIELDS = FIELDS + ["mode", "lcd_frames", "lcd_errors", "loops", "dma_base",
                        "fv_high_us", "deferred_lines"]
 
 
+PREVIEW_FIELDS = LCD_FIELDS + ["live", "held", "expired", "missing", "preview_seq", "preview_age_us"]
+PROFILE_FIELDS = PREVIEW_FIELDS + """timing_valid vblank_ab coarse_ab fine_ab aec_limits
+auto_control fv_rises scans scan_seq scan_work_us scan_elapsed_us scan_age_us
+max_work_us max_elapsed_us max_age_us""".split()
+CAPTURE_FIELDS = PROFILE_FIELDS + """timing_mask timing_retried trl_at_end trl_drain
+trl_stop trl_short_one src_overrun drain_busy drain_timeout""".split()
+TIMING_REGS = (0x06, 0xCE, 0x0B, 0xD2, 0xD5, 0xD8, 0xAC, 0xAD, 0xAF)
+
+
 def preview_snapshot(dev):
     """Read completed camera-page updates, without changing the test lease."""
-    fields = LCD_FIELDS + ["live", "held", "expired", "missing", "preview_seq", "preview_age_us"]
-    row = dict(zip(fields, struct.unpack("<42I", dev.call(21))))
+    row = dict(zip(PREVIEW_FIELDS, struct.unpack("<42I", dev.call(21))))
     if row["version"] != 1:
         raise ValueError("Unknown camera diagnostic version")
     return row
+
+
+def profile_snapshot(dev, extended=True):
+    try:
+        data = dev.call(23 if extended else 22)
+    except link.Rejected as exc:
+        if extended and exc.code == 1:
+            return profile_snapshot(dev, False)
+        if exc.code == 1:
+            raise RuntimeError("Camera profile requires TC377 firmware with command 22") from exc
+        raise
+    fields = CAPTURE_FIELDS if extended else PROFILE_FIELDS
+    if len(data) != 4 * len(fields):
+        raise ValueError("Unexpected profile packet length")
+    row = dict(zip(fields, struct.unpack(f"<{len(fields)}I", data)))
+    if row["version"] != 1:
+        raise ValueError("Unknown camera diagnostic version")
+    if row["mode"] or row["lcd_errors"]:
+        raise RuntimeError("Active comparison or LCD error, cannot measure normal preview")
+    return row
+
+
+def print_timing(row):
+    print(f'chip=0x{row["chip_id"]:04x} status={row["status"]} raw={row["good_raw"]} '
+          f'read_mode_AB=0x{row["read_mode_ab"]:08x} R72=0x{row["pixel_control"]:04x}')
+    if "timing_mask" not in row and not row["timing_valid"]:
+        print("Startup timing unavailable. Check sensor ID and I2C.")
+        return
+    mask = row.get("timing_mask", 0x1ff)
+    def registers(bits):
+        return ",".join(f"0x{reg:02X}" for i, reg in enumerate(TIMING_REGS) if bits & (1 << i)) or "none"
+
+    def setting(i, value):
+        return value if mask & (1 << i) else "NA"
+
+    if "timing_mask" in row:
+        print(f'Startup reads retried={registers(row["timing_retried"])} unavailable={registers(~mask)}')
+    limits = row["aec_limits"]
+    print(f'Startup settings only, not live exposure. AEC limits={setting(6, limits & 65535)}..{setting(7, limits >> 16)} rows')
+    for context, shift in (("A", 0), ("B", 16)):
+        hb, vb, coarse, fine = ((row[k] >> shift) & 65535 for k in
+                                ("hblank_ab", "vblank_ab", "coarse_ab", "fine_ab"))
+        auto = row["auto_control"] >> (shift // 2)
+        i = shift // 16
+        print(f'{context} HBLANK={hb} clocks VBLANK={setting(i, vb)} rows '
+              f'AEC={setting(8, auto & 1)} AGC={setting(8, (auto >> 1) & 1)} '
+              f'shutter_setpoint={setting(2+i, coarse)} rows + {setting(4+i, fine)} clocks')
+
+
+def profile_report(first, last):
+    report(first, last)
+    if first.keys() != last.keys():
+        raise ValueError("Profile version changed during sample")
+    delta = {k: (last[k] - first[k]) & 0xffffffff for k in first}
+    if "trl_at_end" in delta:
+        if sum(delta[k] for k in ("trl_at_end", "trl_drain", "trl_stop")) != delta["lost_events"]:
+            raise ValueError("Inconsistent DMA loss counters")
+        print("DMA " + " ".join(f"{k}={delta[k]}" for k in CAPTURE_FIELDS[-7:]))
+    else:
+        print("Legacy command 22. DMA loss stages unavailable.")
+    dt = delta["now_us"] / 1e6
+    print(f'FV observed={delta["fv_rises"]/dt:.2f}/s LCD={delta["lcd_frames"]/dt:.2f}/s '
+          f'last FV high/period={last["fv_high_us"]}/{last["fv_period_us"]} us '
+          f'boot max_good_gap={last["max_gap_us"]} us max_drop_streak={last["max_streak"]}')
+    if not delta["good"]:
+        raise RuntimeError("No new valid frames during the profile")
+    scans = delta["scans"]
+    if not scans:
+        print("No completed live scans. Check model enable and camera preview.")
+        return
+    print(f'Preview scans={scans/dt:.2f}/s ({scans} distinct frames, last seq={last["scan_seq"]})')
+    for field, label in (("work", "Detector work"), ("elapsed", "Scan including waits"),
+                         ("age", "Frame end to result")):
+        print(f'{label}: mean={delta[f"scan_{field}_us"]/scans:.1f} us '
+              f'boot max={last[f"max_{field}_us"]} us')
+
+
+def profile_camera(dev, seconds):
+    model = dev.call(9)
+    if len(model) != 8:
+        raise ValueError("Invalid detector settings")
+    if not model[0]:
+        print("Board detector OFF. Measuring camera and LCD only.")
+    else:
+        print("Board detector:", "window" if model[1] == 2 else "threshold", model.hex())
+    first = last = profile_snapshot(dev)
+    print_timing(first)
+    for _ in range(seconds):
+        time.sleep(1)
+        last = profile_snapshot(dev, "timing_mask" in first)
+    if dev.call(9) != model:
+        raise RuntimeError("Detector settings changed during the profile")
+    profile_report(first, last)
 
 
 def lcd_snapshot(dev, hz=15, scheduled=True, fifo=True):
@@ -186,6 +290,7 @@ def main():
     group.add_argument("--lcd", action="store_true")
     group.add_argument("--lcd-hz", type=int, choices=(5,10,15))
     group.add_argument("--preview", action="store_true")
+    group.add_argument("--profile", action="store_true")
     parser.add_argument("--seconds", type=int, choices=range(1, 56), default=15)
     args = parser.parse_args()
     with serial.Serial(args.port, 921600, timeout=.015, write_timeout=.6) as port:
@@ -193,8 +298,11 @@ def main():
         info = dev.info()
         if not info.allowed:
             raise RuntimeError("Select the camera page in standby with the motor idle")
-        if (args.compare or args.memory or args.lcd or args.lcd_hz or args.preview) and (info.page != 1 or info.replay):
+        if (args.compare or args.memory or args.lcd or args.lcd_hz or args.preview or args.profile) and (info.page != 1 or info.replay):
             raise RuntimeError("Exit replay and select camera preview before a comparison")
+        if args.profile:
+            profile_camera(dev, args.seconds)
+            return
         if args.preview:
             first = preview_snapshot(dev)
             for _ in range(args.seconds):

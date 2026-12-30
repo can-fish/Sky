@@ -15,6 +15,8 @@ static uint16_t screen[240][320];
 static unsigned lines, pixels;
 static int fail_bus;
 static int defer_once;
+static uint32_t clock_us;
+uint32_t sky_camera_clock_us(void) { return clock_us++; }
 
 uint8_t sky_lcd_line(uint16_t x, uint16_t y, const uint16_t *data, unsigned n, uint8_t mode)
 {
@@ -229,11 +231,15 @@ int main(void)
     CHECK(sky_panel_get_confirmation(&ack) && !ack.generation, "stale camera page revokes acknowledgement");
     p.page = UI_DRIVE; p.time_us = 1840000;
     p.app = SKY_APP_RUN; p.timer = TIMER_RUN; p.target = p.timed.rpm;
+    p.timed_decel = 1;
     p.rpm = 3000u; p.fb = SKY_FB_OK; p.servo = 1; p.pulse = 1500u;
     sky_panel_post(&p);
     refresh(p.time_us);
     check_speed(8, "16.66");
     check_speed(9, "9.99");
+    check_hanzi(0, 40, 0x51cfu); /* 减 */
+    check_hanzi(20, 40, 0x901fu); /* 速 */
+    p.timed_decel = 0;
     check_glyph(210, 20, '1');
     p.time_us += 70000u; p.fb = SKY_FB_STALE;
     sky_panel_post(&p);
@@ -259,6 +265,47 @@ int main(void)
     sky_panel_post(&p);
     refresh(p.time_us);
     CHECK(screen[100][150]!=0xfd88,"lost position erases map marker");
+    /* Time a real threshold scan across STM wrap. A redraw of this frame
+     * and a retained preview of a rejected frame cannot count as new scans. */
+    p.page=UI_CAMERA;
+    p.app=SKY_APP_STANDBY;
+    p.time_us=g_sky_camera.t_capture_us=clock_us=UINT32_MAX;
+    g_sky_camera.status=SKY_CAMERA_FRAME_READY;
+    g_sky_camera.seq=100u;
+    p.tune.model[0]=1; p.tune.model[1]=0; p.tune.model[2]=128;
+    p.tune.model[3]=6; p.tune.model[4]=80; p.tune.model[5]=25;
+    p.tune.model[6]=165; p.tune.model[7]=115;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    refresh(70000);
+    CHECK(g_sky_preview_stats.scans==1 && g_sky_preview_stats.scan_work_us==1 &&
+          g_sky_preview_stats.scan_age_us==1, "unique live scan across wrap");
+    g_sky_camera.status=SKY_CAMERA_BAD_FRAME;
+    g_sky_camera.seq=101u;
+    refresh(140000);
+    CHECK(g_sky_preview_stats.held>=2 && g_sky_preview_stats.scans==1,"ignore held preview");
+    p.time_us=g_sky_camera.t_capture_us=clock_us=220000;
+    g_sky_camera.status=SKY_CAMERA_FRAME_READY;
+    p.tune.model[1]=2;
+    sky_panel_post(&p);
+    sky_display_poll(p.time_us);
+    CHECK(g_sky_preview_stats.scans==1,"partial window scan not published");
+    clock_us+=1000;
+    ++g_sky_camera.seq;
+    g_sky_camera.t_capture_us=clock_us;
+    for (unsigned i=0;i<900;i++) { sky_display_poll(clock_us); }
+    CHECK(g_sky_preview_stats.scans==2 && g_sky_preview_stats.scan_seq==101 &&
+          g_sky_preview_stats.max_elapsed_us>g_sky_preview_stats.max_work_us+1000 &&
+          g_sky_preview_stats.max_age_us==g_sky_preview_stats.max_elapsed_us,
+          "window scan keeps original timestamp and separates waits");
+    p.tune.model[1]=0;
+    p.tune.replay=g_sky_images.posted=1;
+    p.time_us=300000;
+    sky_panel_post(&p);
+    refresh(p.time_us);
+    CHECK(g_sky_images.displayed==1 && g_sky_preview_stats.scans==2,"exclude replay scans");
+    p.tune.replay=0;
+    p.tune.model[0]=0;
     refresh(2460000);
     fail_bus = 1;
     p.app = SKY_APP_STANDBY; p.fault = SKY_FAULT_NONE;

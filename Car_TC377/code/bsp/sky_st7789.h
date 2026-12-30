@@ -19,6 +19,9 @@ uint8_t sky_display_poll_test(uint32_t now_us, uint8_t mode);
 extern volatile uint32_t g_sky_lcd_frames, g_sky_lcd_errors;
 typedef struct {
     uint32_t live, held, expired, missing, last_seq, last_age_us;
+    /* Unique live camera frames only. Totals wrap like STM0. */
+    uint32_t scans, scan_seq, scan_work_us, scan_elapsed_us, scan_age_us;
+    uint32_t max_work_us, max_elapsed_us, max_age_us;
 } sky_preview_stats_t;
 extern sky_preview_stats_t g_sky_preview_stats;
 #endif

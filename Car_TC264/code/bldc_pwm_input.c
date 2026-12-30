@@ -44,6 +44,7 @@ static volatile uint8 edge_seen;
 static bldc_pot_t pot;
 
 uint16 pwm_in_duty;
+uint8 pwm_coast_allowed;
 
 IfxGtm_Tim_In pwm_in_capture;
 
@@ -99,6 +100,7 @@ void pwm_input_step(void)
     uint16 local=bldc_pot_step(&pot,adc,enabled,blocked || bad_service ||
                               fault==PWM_FAULT_CLOCK,conflict,adc_information.potentiometer_value);
     pwm_in_duty=adc ? local : remote;
+    pwm_coast_allowed = !adc && enabled && !blocked && (phase == PWM_ACTIVE || phase == PWM_READY);
 
     if (motor_control.protect_state==OVER_CURRENT) { driver_diag=DD_OVERCURRENT; }
     else if (motor_control.protect_state==BETTERY_ERR) { driver_diag=DD_BATTERY; }

@@ -66,6 +66,7 @@ static void publish(const sky_bench_t *b, const sky_menu_t *m, const sky_tuning_
         if (b->timer == TIMER_RUN && elapsed < p.timed.ms)
         {
             p.remaining_ms = (uint16_t)(p.timed.ms - elapsed);
+            p.timed_decel = b->speed.decel_steps != 0u;
         }
     }
     p.speed_valid = b->gps.fix.valid && b->gps.fix.speed_valid;

@@ -7,6 +7,7 @@
 #include "code/services/sky_periodic.h"
 #include "code/services/sky_time.h"
 #include "../../../Common/protocol/sky_driver_diag.h"
+#include "../../../Common/protocol/sky_drive_pwm.h"
 
 #define SAMPLE_US          1000u
 #define DEBOUNCE_SAMPLES     20u
@@ -311,8 +312,14 @@ static void timed_control(sky_bench_t *b, sky_app_events_t *events, uint32_t now
     if (b->app == SKY_APP_RUN)
     {
         if (!valid || b->speed.target_rpm != cfg->rpm) { b->timer = TIMER_FAULT; }
-        else if (events->stop && b->timer != TIMER_LINK) { b->timer = TIMER_KEY; }
+        else if (events->stop) { if (b->timer != TIMER_LINK) { b->timer = TIMER_KEY; } }
         else if (sky_age_us(now, b->timed_start_us) >= (uint32_t)cfg->ms * 1000u) { b->timer = TIMER_DONE; }
+        /* Finish on a real low-speed sample before the Hall signal disappears.
+         * Never interpret lost feedback as a stopped rotor. */
+        else if (b->speed.decel_steps && b->feedback.valid && b->feedback.rpm <= SKY_DRIVE_BRAKE_RPM)
+        {
+            b->timer = TIMER_DONE;
+        }
         if (b->timer != TIMER_RUN) { events->stop = 1u; }
         return;
     }
@@ -329,6 +336,7 @@ static void timed_control(sky_bench_t *b, sky_app_events_t *events, uint32_t now
         b->speed.timed_start_pm = (uint16_t)(cfg->start_pct * 10u);
         b->speed.timed_max_pm = (uint16_t)(cfg->max_pct * 10u);
         b->speed.timed_timeout_ms = cfg->timeout_ms;
+        b->speed.timed_duration_ms = cfg->ms;
         b->timed_start_us = now;
         b->timer = TIMER_RUN;
     }

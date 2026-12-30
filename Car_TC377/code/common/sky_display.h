@@ -10,7 +10,7 @@
 #define SKY_TFT_ENABLED 1
 #endif
 
-/* Motor shaft RPM and total drive time, including the startup ramp. */
+/* Motor shaft RPM and maximum drive time, including both ramps. */
 #define SKY_TIMED_MIN_RPM     1100u
 #define SKY_TIMED_MAX_RPM    10000u
 #define SKY_TIMED_STEP_RPM     100u
@@ -102,6 +102,7 @@ typedef struct {
     uint16_t left_s;
     int16_t path_x, path_y;
     uint16_t remaining_ms;
+    uint8_t timed_decel;
     uint8_t fault_loss;
     uint16_t fault_pm;
     uint32_t fault_rpm;

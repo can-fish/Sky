@@ -46,6 +46,33 @@ sky_preview_stats_t g_sky_preview_stats;
 enum { PREVIEW_NONE, PREVIEW_LIVE, PREVIEW_HELD, PREVIEW_EXPIRED, PREVIEW_MISSING };
 static uint8_t preview_state;
 static uint32_t preview_seq, preview_age;
+#if SKY_CAMERA_MODE == 2
+/* A window scan can span many polls. Keep the original frame stamp even
+ * when a newer DMA frame arrives between rows of the frozen preview. */
+static struct {
+    uint32_t start, capture, seq, work;
+    uint8_t active;
+} profile;
+
+static void profile_step(uint32_t before, uint8_t done)
+{
+    if (!profile.active) { return; }
+    uint32_t end=sky_camera_clock_us();
+    profile.work+=end-before;
+    if (!done) { return; }
+    sky_preview_stats_t *s=&g_sky_preview_stats;
+    uint32_t elapsed=end-profile.start, age=end-profile.capture;
+    ++s->scans;
+    s->scan_seq=profile.seq;
+    s->scan_work_us+=profile.work;
+    s->scan_elapsed_us+=elapsed;
+    s->scan_age_us+=age;
+    if (profile.work>s->max_work_us) { s->max_work_us=profile.work; }
+    if (elapsed>s->max_elapsed_us) { s->max_elapsed_us=elapsed; }
+    if (age>s->max_age_us) { s->max_age_us=age; }
+    profile.active=0;
+}
+#endif
 #if defined(__TASKING__)
 #pragma section farbss "bss_cpu1"
 #endif
@@ -245,7 +272,7 @@ static void driver_status(unsigned row,unsigned col,uint8_t code)
         "无状态回传","时钟异常","输入禁止","使能断开","捕获异常","周期异常","脉宽异常",
         "起步序列错","信号中断","常高","服务超时","心跳异常",
         "EN关闭","重置EN","PWM就绪","同步中","PWM已接收",
-        "过流保护","电压异常","温度过高","刹车输入","方向脚高",
+        "过流保护","电压异常","温度异常","刹车输入","方向脚高",
         "ADC请归零","ADC等待EN","ADC就绪","ADC输出","ADC输入冲突"
     };
     label(row,col,NAME(names,code));
@@ -339,7 +366,7 @@ static void compose(uint32_t now)
     static const char *const camera[] = {"关闭","总线忙","无应答","已识别","型号错误","配置错","无图像","坏帧","实时"};
     static const char *const titles[] = {"主菜单","相机预览","传感器状态","定时设置","定时试车",
                                         "视觉","自主设置","自主试车","GPS 地图"};
-    static const char *const timer[] = {"就绪","剩余","时间到","按键停车","通信中断","请检查"};
+    static const char *const timer[] = {"就绪","剩余","完成","按键停车","通信中断","请检查"};
     for (unsigned r = 0; r < ROWS; ++r)
     {
         memset(rows[r].text, 0, sizeof(rows[r].text));
@@ -410,12 +437,27 @@ static void compose(uint32_t now)
     }
     if (live && (panel.page==UI_CAMERA || panel.page==UI_VISION) && panel.tune.model[0])
     {
+#if SKY_CAMERA_MODE == 2
+        profile.active=preview_state==PREVIEW_LIVE &&
+            (!g_sky_preview_stats.scans || g_sky_preview_stats.scan_seq!=cam.seq);
+        if (profile.active) {
+            profile.seq=cam.seq;
+            profile.capture=cam.t_capture_us;
+            profile.work=0;
+            profile.start=sky_camera_clock_us();
+        }
+#endif
         if (panel.tune.model[1]==2u)
         {
             memset(&cone_scan,0,sizeof(cone_scan));
             scan_pending=1;
         }
-        else { detected=cone_detect((const uint8_t *)preview,panel.tune.model,detections); }
+        else {
+            detected=cone_detect((const uint8_t *)preview,panel.tune.model,detections);
+#if SKY_CAMERA_MODE == 2
+            profile_step(profile.start,1u);
+#endif
+        }
         label(10,0,"锥桶"); value(10,6,detected,1);
         rows[10].fg=TEAL;
     }
@@ -554,7 +596,7 @@ static void compose(uint32_t now)
             }
             else
             {
-                label(2, 0, NAME(timer, panel.timer));
+                label(2, 0, panel.timed_decel ? "减速" : NAME(timer, panel.timer));
                 value(2, 12, panel.timer == TIMER_RUN ? panel.remaining_ms : panel.timed.ms, 1);
                 label(2, 18, "毫秒");
             }
@@ -685,7 +727,14 @@ uint8_t sky_display_poll_test(uint32_t now, uint8_t mode)
     }
     if (scan_pending)
     {
-        if (!cone_scan_step(&cone_scan,(const uint8_t *)preview,panel.tune.model,detections)) { return 1; }
+#if SKY_CAMERA_MODE == 2
+        uint32_t before=profile.active ? sky_camera_clock_us() : 0u;
+#endif
+        uint8_t done=(uint8_t)cone_scan_step(&cone_scan,(const uint8_t *)preview,panel.tune.model,detections);
+#if SKY_CAMERA_MODE == 2
+        profile_step(before,done);
+#endif
+        if (!done) { return 1; }
         scan_pending=0;
         detected=cone_scan.count;
         value(10,6,detected,1);

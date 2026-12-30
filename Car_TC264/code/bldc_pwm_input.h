@@ -44,6 +44,7 @@
 #define MOTOR_PWM_IN_PIN    P20_14
 
 extern uint16 pwm_in_duty;
+extern uint8 pwm_coast_allowed;
 
 void pwm_input_init(void);
 void pwm_input_step(void);

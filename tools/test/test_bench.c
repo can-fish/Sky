@@ -510,6 +510,52 @@ static void display_ack(void)
     sky_panel_confirm(&ack);
 }
 
+static void test_timed_decel(void)
+{
+    /* The short, high-target case cannot fit two full ramps. Exercise the
+       half-duration bound during open loop and the first valid capture. */
+    for (unsigned scenario = 0; scenario < 4; ++scenario)
+    {
+        boot(UINT32_MAX - 350000u, 1u);
+        sky_bench_enable_timer(&bench);
+        bench.menu.timed = (sky_timed_config_t){10000u, 500u, 12u, 20u, 400u};
+        sample_ms(20, 0); sample_ms(20, 1);
+        CHECK(bench.timer == TIMER_RUN, "short timed run starts");
+        sample_ms(240, 0);
+        uint16_t prior = pwm_pm;
+        CHECK(prior > 10u && !bench.speed.decel_steps, "first half can accelerate");
+        sample_ms(10, 0);
+        CHECK(bench.speed.decel_steps == 25 && pwm_pm < prior, "reserve half a short run");
+        if (scenario == 0)
+        {
+            sample_ms(150, 0);
+            CHECK(!pwm_pm && bench.gate.fault == SKY_FAULT_START_TIMEOUT,
+                  "deceleration cannot mask startup timeout");
+            continue;
+        }
+        speed_ms(30, 900, 0);
+        CHECK(bench.speed.mode == SKY_SPEED_PI && pwm_pm < prior, "late feedback cannot reaccelerate");
+        if (scenario == 1)
+        {
+            sample_ms(21, 0);
+            CHECK(bench.gate.fault == SKY_FAULT_FB_LOST && !pwm_pm, "feedback loss cuts decel now");
+        }
+        else if (scenario == 2)
+        {
+            speed_ms(30, 900, 1);
+            CHECK(bench.timer == TIMER_KEY && pwm_pm <= 1u, "manual stop preempts decel");
+        }
+        else
+        {
+            speed_ms(10, 450, 0);
+            CHECK(bench.timer == TIMER_DONE && pwm_pm == 1u, "brake on valid low RPM");
+            sample_ms(35, 0);
+            CHECK(!bench.gate.fault && !pwm_pm && !bench.speed.decel_steps &&
+                  !bench.speed.timed_duration_ms, "stationary loss after low-speed finish is normal");
+        }
+    }
+}
+
 static void test_timed(void)
 {
     /* 90 ms into the ramp the shaft can already be above the 500 rpm reference. */
@@ -596,12 +642,23 @@ static void test_timed(void)
     start = bench.timed_start_us;
     sample_ms(350u, 0u); display_ack(); sample_ms(300u, 0u);
     CHECK(bench.timer == TIMER_RUN && pwm_pm == 120u, "default ramp reaches 12 percent before feedback");
+    uint16_t prior = pwm_pm;
     while (now_us - start < 9999000u)
     {
         if ((now_us - start) % 100000u == 0u) { display_ack(); }
         speed_ms(1, 3000, 0);
         CHECK(bench.timer == TIMER_RUN, "valid feedback keeps default run active");
+        uint32_t elapsed = now_us - start;
+        if (elapsed < 9400000u) { CHECK(!bench.speed.decel_steps, "no premature slowdown"); }
+        else if (elapsed % 10000u == 0u)
+        {
+            CHECK(bench.speed.decel_steps == 60u && bench.speed.ref_rpm ==
+                  ((10000000u - elapsed) / 10000u - 1u) * 50u, "50 rpm reference steps");
+            CHECK(pwm_pm <= prior && prior - pwm_pm <= 2 && pwm_pm >= 2u, "smooth drop at 120 per mille");
+        }
+        prior = pwm_pm;
     }
+    CHECK(pwm_pm == 2u && strstr(uart_text, "ctrl=DECEL"), "explicit release before the neutral tail");
     speed_ms(1, 3000, 0);
     CHECK(bench.timer == TIMER_DONE && !bench.speed.request_pm, "default stops at 10000 ms");
     sample_ms(40u, 0u);
@@ -2533,6 +2590,7 @@ int main(void)
     test_timeout_recovery();
     test_front_serial();
     test_menu();
+    test_timed_decel();
     test_timed();
     test_core_services();
     test_serial();

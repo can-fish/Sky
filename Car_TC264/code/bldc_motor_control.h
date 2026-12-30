@@ -45,6 +45,7 @@
 #define COMMUTATION_TIMEOUT (5000           )   // 换相超时时间  单位：10us
 
 #include "bldc_speed_feedback.h"
+#include "bldc_stop.h"
 
 #define PWM_PIT_NUM         (60*FPWM        )
 
@@ -91,7 +92,7 @@ typedef enum
 typedef struct
 {
     motor_en_state_enum     en_status;          // 电机使能状态
-    uint8                   brake_flag;         // 电机刹车标志位          1：触发刹车  0：未触发刹车
+    uint8                   brake_flag;         // BLDC_DRIVE, BLDC_BRAKE or BLDC_COAST
     motor_run_model_enum    run_model;          // 电机控制模式           USER_INPUT：用户控制  BOARD_POTENTIOMET：电位器控制
     motor_run_state_enum    run_state;          // 电机运行状态
     protect_state_enum      protect_state;      // 电机保护状态

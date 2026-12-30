@@ -46,10 +46,8 @@ static uint8_t active;
 #pragma section farbss restore
 #endif
 
-/* Also called with SCL low during long VL53L1X transfers. Never polls I2C recursively. */
-static void service(void)
+static void service_at(uint32_t now)
 {
-    uint32_t now = sky_time_us();
     active |= sky_vision_poll(&worker, now);
     if (sky_periodic_take(&gps_base, now, SKY_GPS_POLL_US))
     {
@@ -62,6 +60,10 @@ static void service(void)
         active = 1;
     }
 }
+#if SKY_DL1B_ENABLED
+/* Called with SCL low during long VL53L1X transfers. Never polls I2C recursively. */
+static void service(void) { service_at(sky_time_us()); }
+#endif
 #endif
 
 extern IfxCpu_syncEvent g_cpuSyncEvent;
@@ -91,7 +93,7 @@ void core2_main(void)
     {
         uint32_t t = sky_time_us();
         active = 0;
-        service();
+        service_at(t);
 #if SKY_DL1B_ENABLED
         if (tof && sky_age_us(t, sensor.last_poll) >= SKY_DL1B_POLL_US)
         {
@@ -103,7 +105,7 @@ void core2_main(void)
             }
         }
 #endif
-        sky_meter_add(&meter, 2, t, sky_time_us(), active);
+        sky_meter_add(&meter, 2, t, active ? sky_time_us() : t, active);
     }
 #else
     for (;;) {}

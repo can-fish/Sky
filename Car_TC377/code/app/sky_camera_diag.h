@@ -52,7 +52,24 @@ static inline uint8_t sky_camera_diag_poll(uint32_t now, uint32_t loops)
     p[36]=g_sky_preview_stats.live; p[37]=g_sky_preview_stats.held;
     p[38]=g_sky_preview_stats.expired; p[39]=g_sky_preview_stats.missing;
     p[40]=g_sky_preview_stats.last_seq; p[41]=g_sky_preview_stats.last_age_us;
+#else
+    for (unsigned i=36;i<42;++i) { p[i]=0; }
 #endif
+    p[42]=s->timing_valid; p[43]=s->vblank_ab; p[44]=s->coarse_ab;
+    p[45]=s->fine_ab; p[46]=s->aec_limits; p[47]=s->auto_control;
+    p[48]=s->fv_rises;
+#if SKY_TFT_ENABLED
+    const sky_preview_stats_t *v=&g_sky_preview_stats;
+    p[49]=v->scans; p[50]=v->scan_seq; p[51]=v->scan_work_us;
+    p[52]=v->scan_elapsed_us; p[53]=v->scan_age_us;
+    p[54]=v->max_work_us; p[55]=v->max_elapsed_us; p[56]=v->max_age_us;
+#else
+    for (unsigned i=49;i<SV_PROFILE_WORDS;++i) { p[i]=0; }
+#endif
+    p[57]=s->timing_mask; p[58]=s->timing_retried;
+    p[59]=s->trl_at_end; p[60]=s->trl_drain; p[61]=s->trl_stop;
+    p[62]=s->trl_short_one; p[63]=s->src_overrun;
+    p[64]=s->drain_busy; p[65]=s->drain_timeout;
     sky_store_release(&m->diag_ready,request);
     return active;
 }

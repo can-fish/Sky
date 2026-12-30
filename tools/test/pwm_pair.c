@@ -4,6 +4,7 @@
 #include "code/actuator/sky_bldc.h"
 #include "code/bsp/sky_pwm.h"
 #include "bldc_pwm_guard.h"
+#include "bldc_stop.h"
 
 static uint16_t wire_pm;
 static uint8_t wire_phase;
@@ -36,6 +37,7 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
     CHECK(!pwm_guard_service(&rx, now, 1, 0, 0) && rx.phase == PWM_READY, "arm at idle");
 
     uint32_t next = now + offset, period = 100000u, high = 0u;
+    uint8_t bridge = BLDC_BRAKE;
     const uint32_t stop = freeze ? 140u : 2200u;
     for (uint32_t ms = 0; ms < stop + 40u; ++ms) {
         uint8_t run = ms < 60 || ms >= 90;
@@ -47,6 +49,7 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             ++gate.cmd.seq;
             gate.cmd.drive_mode = run ? SKY_DRIVE_ENABLED : SKY_DRIVE_DISABLED;
             gate.cmd.drive_value = !run ? 0 : ms < 60 ? 2 * (int)(ms / 10 + 1) : freeze ? 6 : 400;
+            if (!freeze && ms == 50u) { gate.cmd.drive_value = SKY_DRIVE_RELEASE_PM; }
         }
         if (ms == stop && !freeze) { gate.fault = SKY_FAULT_FB_LOST; }
         if (!freeze || ms < 140) { sky_bldc_step(&tx, us, &gate); }
@@ -61,11 +64,16 @@ static void run_pair(uint32_t tom_period, uint32_t offset, uint8_t freeze)
             next += period;
         }
         uint16_t out = pwm_guard_service(&rx, now, 1, 0, 0);
+        bridge = bldc_stop_mode(bridge, out, rx.phase == PWM_ACTIVE || rx.phase == PWM_READY,
+                                ms < 82u ? -2000 : -450);
+        if (!freeze && ms >= 53u && ms < 82u) { CHECK(bridge == BLDC_COAST, "release through tail and READY"); }
+        if (freeze && ms >= 63u && ms < 82u) { CHECK(bridge == BLDC_BRAKE, "direct stop bypasses coast"); }
+        if (ms >= 82u && ms < 90u) { CHECK(bridge == BLDC_BRAKE, "low speed ends coast"); }
         CHECK(out <= 2000u, "TC264 bench ceiling");
         if (!freeze && ms >= 2100u && ms < stop) {
             CHECK(wire_pm == 400u && out >= 1998u && !rx.fault, "40 percent reaches TC264");
         }
-        if ((ms >= 20 && ms < 60) || (ms >= 110 && ms < 140)) {
+        if ((ms >= 20 && ms < (freeze ? 60u : 50u)) || (ms >= 110 && ms < 140)) {
             CHECK(rx.phase == PWM_ACTIVE && out > 10u, "new ramp authorizes drive");
         }
         if (ms >= 62 && ms < 90) {
